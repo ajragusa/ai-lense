@@ -1,0 +1,95 @@
+# Extension plan
+
+The extension lets you point Chrome at your own model endpoint and see an AI score on the passages of the page you have open. A news article, a blog, and an X timeline use the same path. This file is the checklist. It does not include the extension.
+
+A result is one of two records.
+
+- `score`, with `ai` from 0 through 1. `0` means the endpoint called the passage human.
+- `unavailable`, with a `reason`. A failed call, a non-JSON body, or a number outside 0 through 1 stays here. It never becomes `score` 0.
+
+A passage is `{ id, text }`.
+
+## Decisions already checked
+
+These numbers come from throwaway scripts in `/tmp/ai-lens-proto` on Dec 6, 2026, at about 11:24 PM ET. The extension was not running.
+
+The score script accepted a classifier body `{"ai":0.91}`, a human score `{"ai":0}`, a chat completion whose message was `{"ai":0.64}`, and the same chat body with a `<think>` block in front of the JSON. HTTP 500, an empty 200, `{"ok":true}`, and `{"ai":1.4}` all came back `unavailable`. A batch of 1000 interpretations, repeated for 200 runs, had a p95 of 0.917 ms. The slowest run was 1.446 ms.
+
+The extract script read the live Wikipedia HTML for Alan Turing, 1,370,238 bytes. Taking `p`, `blockquote`, and `li` still produced 380 blocks after skipping nav, code, tables, and reference lists. Taking only `p` and `blockquote` produced 114 blocks. The joined text did not contain "Jump to content", "Main menu", or "Home". One parse plus that query took 561.566 ms. A hand-written X fixture returned the one non-empty `data-testid="tweetText"` node and dropped the empty tweet, the nav word "Home", and a paragraph that sat outside the tweet.
+
+Two static page layouts were screenshotted. Inline marks sat on the sentence they scored. A side list named "Paragraph 1" and left the match to the reader. The plan uses inline marks.
+
+A jsdom page put one mark inside a paragraph and one mark in a sibling overlay. Replacing the article HTML removed the inner mark and left the overlay mark. Page marks live outside the article and the timeline nodes.
+
+Which model you host is not decided here. You said the backend comes later. The extension stores an endpoint URL and an optional bearer token.
+
+## Landing order
+
+1. `pr-score`
+2. `pr-extract`
+3. `pr-connect`
+4. `pr-marks`
+
+`pr-score` and `pr-extract` branch from trunk. They do not depend on each other. `pr-connect` branches from `pr-score`. `pr-marks` branches from `pr-connect` after `pr-extract` is on that branch.
+
+`pr-connect` and `pr-marks` change an interaction. Do not merge either one until you have reviewed it. `pr-score` and `pr-extract` have no interaction.
+
+Trunk has no extension, so the baselines below are the scratch runs. A ceiling marked as chosen is not a Chrome measurement.
+
+## pr-score
+
+- [ ] Depends on nothing. Branch from trunk.
+- [ ] Files it may touch are `src/score.js`, `test/score.test.js`, and `fixtures/responses/`. No manifest and no DOM code.
+- [ ] The one change is a function that turns an HTTP status and a body into `score` or `unavailable`.
+- [ ] The result you see is the eight fixture lines from the scratch run, with the same kinds.
+
+### Verification
+
+- [ ] Unit. `node --test test/score.test.js` passes. The human fixture stays `score` 0. The 500, the empty body, `{"ok":true}`, and `{"ai":1.4}` stay `unavailable`.
+- [ ] Live. `node src/score.js` prints those eight lines. Pass means each line matches the fixture kind above.
+- [ ] Perf. Probe is 1000 interpretations, 200 runs, in Node. Trunk baseline p95 is 0.917 ms. Fail if p95 is above 2 ms. The 2 ms ceiling sits above the scratch max of 1.446 ms. It covers the normalizer only, not a network call.
+
+## pr-extract
+
+- [ ] Depends on nothing. Branch from trunk.
+- [ ] Files it may touch are `src/extract.js`, `test/extract.test.js`, and `fixtures/pages/`. No score code and no manifest.
+- [ ] The one change is a function that returns passage records. An article or blog yields `p` and `blockquote` text of at least 40 characters, and skips nav, code, tables, and reference lists. A page that contains `data-testid="tweetText"` yields those nodes only.
+- [ ] The result you see is one tweet sentence from the timeline fixture, and the Turing lead from the article fixture, with chrome text absent.
+
+### Verification
+
+- [ ] Unit. `node --test test/extract.test.js` passes. The timeline fixture returns one passage and does not return "Home" or the paragraph outside the tweet. The article fixture includes a lead that starts "Alan Mathison Turing" and does not include "Jump to content" or "Main menu".
+- [ ] Live. `node src/extract.js fixtures/pages/article.html` prints the passage count and the first passage. Pass means the first passage is the lead and the count matches the test.
+- [ ] Perf. The committed article fixture must be under 200 KB. Probe is one parse and extract in Node. The scratch full page was 1,370,238 bytes and took 561.566 ms to produce 114 passages. Fail if the committed fixture takes above 100 ms. That 100 ms ceiling is chosen from the full-page time. It is not a separate measurement of the trimmed file.
+
+## pr-connect
+
+- [ ] Depends on `pr-score`. Branch from `pr-score`.
+- [ ] Files it may touch are `manifest.json`, `src/background.js`, `src/popup.html`, and `src/popup.js`. It may import `src/score.js`. It must not add a content script and it must not import `src/extract.js`.
+- [ ] The one change is a popup where you save an endpoint URL and an optional bearer token, paste a passage, and see the score record. The service worker performs the POST. The token stays in `chrome.storage.local`.
+- [ ] The result you see is a score for a mock `{"ai":0.91}` body, and the word unavailable for HTTP 500.
+
+### Verification
+
+- [ ] Unit. `node --test test/score.test.js` still passes. Add a test that the popup module builds the POST body as `{ "text": "<the pasted passage>" }` and sends the token only as an `Authorization` header.
+- [ ] Live. Load the unpacked extension. Point it at a local mock. Paste "The council met on Tuesday." and press the score control. Pass means the popup shows `score` 0.91. Set the mock to HTTP 500 and press again. Pass means the popup shows `unavailable` and does not show 0. Open `https://example.com`, view the page DOM, and search for the token. Pass means the token is absent.
+- [ ] Perf. Probe is the service worker log from the moment it receives the popup message to the moment it has a score record. Use the local mock. Take 20 calls after one warmup. Trunk baseline is a Node POST to a local mock, p95 2.143 ms over 50 calls. Fail if the worker p95 is above 50 ms. The 50 ms ceiling is chosen so a hung worker fails. It is not a Chrome measurement.
+- [ ] Operator review before merge. The popup is an interaction.
+
+## pr-marks
+
+- [ ] Depends on `pr-connect` and `pr-extract`. Branch from `pr-connect` with `pr-extract` already merged there.
+- [ ] Files it may touch are `src/content.js`, `src/overlay.css`, and `manifest.json` for the content script and `activeTab`. It may import `src/extract.js`. It must not interpret HTTP bodies. The worker returns the score record.
+- [ ] The one change is a toolbar action that reads the current tab, sends each passage to the saved endpoint, and paints an inline mark next to that passage. Marks are rendered in a node that is not inside the article or the timeline. A passage whose call fails shows unavailable on that passage only.
+- [ ] The result you see is a pink or green mark on each scored sentence of a fixture page, and an unavailable mark where the mock fails, with the other marks still present.
+
+### Verification
+
+- [ ] Unit. `node --test` passes. Add a test that a list of worker results paints one mark per passage and that an `unavailable` entry does not display as `score` 0.
+- [ ] Live. Serve `fixtures/pages/article.html` and a timeline fixture over HTTP. Load the unpacked extension, save the local mock, and open the article. Press the toolbar action. Pass means each passage from `pr-extract` has a mark whose number matches the mock, the mark node is outside the article element, and "Jump to content" has no mark. Repeat on the timeline fixture. Pass means the empty tweet has no mark and the paragraph outside the tweets has no mark. Then make the mock fail the second passage only. Pass means that passage shows unavailable and the first passage still shows its score.
+- [ ] Perf. Measure the `pr-connect` single-call p95 first, against the same mock. Probe is the time from the toolbar click to the last mark on a 20-passage fixture. Fail if that time is above 20 times the `pr-connect` p95. This check uses the local mock. A remote model is outside it.
+- [ ] Operator review before merge. The marks change the page.
+
+## Unproven
+
+The extension is not built, and Chrome has not loaded it. The X check used a hand-written fixture, not x.com. The article timing used jsdom on a Wikipedia download, not a content script. The overlay screenshots were a static HTML file. Mark position during scroll was not measured. No remote model was called.
