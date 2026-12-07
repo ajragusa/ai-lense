@@ -1,0 +1,55 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const path = require("path");
+const { JSDOM } = require("jsdom");
+const { extract } = require("../src/extract.js");
+
+const pages = path.join(__dirname, "..", "fixtures", "pages");
+
+function load(name) {
+  const html = fs.readFileSync(path.join(pages, name), "utf8");
+  return new JSDOM(html).window.document;
+}
+
+function joined(passages) {
+  return passages.map((passage) => passage.text).join("\n");
+}
+
+test("timeline fixture returns the one tweet", () => {
+  const passages = extract(load("timeline.html"));
+  assert.equal(passages.length, 1);
+  assert.equal(
+    passages[0].text,
+    "The committee met on Tuesday and approved the budget without a recorded vote."
+  );
+  const text = joined(passages);
+  assert.equal(text.includes("Home"), false);
+  assert.equal(text.includes("outside the tweet"), false);
+});
+
+test("article fixture keeps the lead and drops chrome", () => {
+  const file = path.join(pages, "article.html");
+  const bytes = fs.statSync(file).size;
+  assert.ok(bytes < 200 * 1024, "article fixture is " + bytes + " bytes");
+  const passages = extract(load("article.html"));
+  assert.equal(passages[0].text.startsWith("Alan Mathison Turing"), true);
+  const text = joined(passages);
+  assert.equal(text.includes("Jump to content"), false);
+  assert.equal(text.includes("Main menu"), false);
+  assert.equal(text.includes("function add"), false);
+  assert.equal(text.includes("reference list item"), false);
+  assert.equal(text.includes("table cell"), false);
+  assert.equal(passages.length, 2);
+});
+
+test("article extract stays under 100 ms", () => {
+  const html = fs.readFileSync(path.join(pages, "article.html"), "utf8");
+  const started = performance.now();
+  const passages = extract(new JSDOM(html).window.document);
+  const elapsed = performance.now() - started;
+  assert.equal(passages.length, 2);
+  assert.ok(elapsed < 100, "extract took " + elapsed.toFixed(3) + " ms");
+});

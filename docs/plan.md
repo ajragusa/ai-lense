@@ -51,16 +51,16 @@ Trunk has no extension, so the baselines below are the scratch runs. A ceiling m
 
 ## pr-extract
 
-- [ ] Depends on nothing. Branch from trunk.
-- [ ] Files it may touch are `src/extract.js`, `test/extract.test.js`, and `fixtures/pages/`. No score code and no manifest.
-- [ ] The one change is a function that returns passage records. An article or blog yields `p` and `blockquote` text of at least 40 characters, and skips nav, code, tables, and reference lists. A page that contains `data-testid="tweetText"` yields those nodes only.
-- [ ] The result you see is one tweet sentence from the timeline fixture, and the Turing lead from the article fixture, with chrome text absent.
+- [x] Depends on nothing. Branch from trunk.
+- [x] Files it may touch are `src/extract.js`, `test/extract.test.js`, and `fixtures/pages/`. No score code and no manifest.
+- [x] The one change is a function that returns passage records. An article or blog yields `p` and `blockquote` text of at least 40 characters, and skips nav, code, tables, and reference lists. A page that contains `data-testid="tweetText"` yields those nodes only.
+- [x] The result you see is one tweet sentence from the timeline fixture, and the Turing lead from the article fixture, with chrome text absent.
 
 ### Verification
 
-- [ ] Unit. `node --test test/extract.test.js` passes. The timeline fixture returns one passage and does not return "Home" or the paragraph outside the tweet. The article fixture includes a lead that starts "Alan Mathison Turing" and does not include "Jump to content" or "Main menu".
-- [ ] Live. `node src/extract.js fixtures/pages/article.html` prints the passage count and the first passage. Pass means the first passage is the lead and the count matches the test.
-- [ ] Perf. The committed article fixture must be under 200 KB. Probe is one parse and extract in Node. The scratch full page was 1,370,238 bytes and took 561.566 ms to produce 114 passages. Fail if the committed fixture takes above 100 ms. That 100 ms ceiling is chosen from the full-page time. It is not a separate measurement of the trimmed file.
+- [x] Unit. `node --test test/extract.test.js` passes. The timeline fixture returns one passage and does not return "Home" or the paragraph outside the tweet. The article fixture includes a lead that starts "Alan Mathison Turing" and does not include "Jump to content" or "Main menu". Ran with the score tests. 6 tests passed.
+- [x] Live. `node src/extract.js fixtures/pages/article.html` prints the passage count and the first passage. Pass means the first passage is the lead and the count matches the test. The run printed `2` and the Turing lead.
+- [x] Perf. The committed article fixture must be under 200 KB. Probe is one parse and extract in Node. The scratch full page was 1,370,238 bytes and took 561.566 ms to produce 114 passages. Fail if the committed fixture takes above 100 ms. That 100 ms ceiling is chosen from the full-page time. It is not a separate measurement of the trimmed file. The committed fixture is 740 bytes and one parse plus extract took 42.417 ms.
 
 ## pr-connect
 
