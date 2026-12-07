@@ -66,7 +66,13 @@ function bench(cases) {
   if (p95 > 2) process.exit(1);
 }
 
-if (require.main === module) {
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { interpret };
+} else if (typeof globalThis !== "undefined") {
+  globalThis.AILens = Object.assign(globalThis.AILens || {}, { interpret });
+}
+
+if (typeof module !== "undefined" && require.main === module) {
   const cases = require("../fixtures/responses/cases.json");
   if (process.argv.includes("--bench")) {
     bench(cases);
@@ -78,5 +84,3 @@ if (require.main === module) {
     }
   }
 }
-
-module.exports = { interpret };

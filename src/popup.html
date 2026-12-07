@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>AI Lens</title>
+  <style>
+    body { font: 14px/1.4 system-ui, sans-serif; width: 320px; margin: 12px; color: #1a1a1a; }
+    label { display: block; margin: 8px 0 4px; }
+    input, textarea { width: 100%; box-sizing: border-box; }
+    button { margin-top: 8px; }
+    #result { margin-top: 12px; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <label for="endpoint">Endpoint</label>
+  <input id="endpoint" type="url" placeholder="http://127.0.0.1:8787/score">
+  <label for="token">Bearer token</label>
+  <input id="token" type="password" autocomplete="off">
+  <label for="passage">Passage</label>
+  <textarea id="passage" rows="4"></textarea>
+  <button id="score-passage" type="button">Score passage</button>
+  <p id="result"></p>
+  <script src="score.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

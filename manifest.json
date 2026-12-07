@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "AI Lens",
+  "version": "0.1.0",
+  "description": "Score the page you have open with your own model endpoint.",
+  "permissions": ["storage"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "action": {
+    "default_popup": "src/popup.html",
+    "default_title": "AI Lens"
+  },
+  "background": {
+    "service_worker": "src/background.js"
+  }
+}

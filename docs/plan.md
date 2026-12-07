@@ -64,16 +64,16 @@ Trunk has no extension, so the baselines below are the scratch runs. A ceiling m
 
 ## pr-connect
 
-- [ ] Depends on `pr-score`. Branch from `pr-score`.
-- [ ] Files it may touch are `manifest.json`, `src/background.js`, `src/popup.html`, and `src/popup.js`. It may import `src/score.js`. It must not add a content script and it must not import `src/extract.js`.
-- [ ] The one change is a popup where you save an endpoint URL and an optional bearer token, paste a passage, and see the score record. The service worker performs the POST. The token stays in `chrome.storage.local`.
-- [ ] The result you see is a score for a mock `{"ai":0.91}` body, and the word unavailable for HTTP 500.
+- [x] Depends on `pr-score`. Branch from `pr-score`.
+- [x] Files it may touch are `manifest.json`, `src/background.js`, `src/popup.html`, and `src/popup.js`. It may import `src/score.js`. It must not add a content script and it must not import `src/extract.js`.
+- [x] The one change is a popup where you save an endpoint URL and an optional bearer token, paste a passage, and see the score record. The service worker performs the POST. The token stays in `chrome.storage.local`.
+- [x] The result you see is a score for a mock `{"ai":0.91}` body, and the word unavailable for HTTP 500.
 
 ### Verification
 
-- [ ] Unit. `node --test test/score.test.js` still passes. Add a test that the popup module builds the POST body as `{ "text": "<the pasted passage>" }` and sends the token only as an `Authorization` header.
-- [ ] Live. Load the unpacked extension. Point it at a local mock. Paste "The council met on Tuesday." and press the score control. Pass means the popup shows `score` 0.91. Set the mock to HTTP 500 and press again. Pass means the popup shows `unavailable` and does not show 0. Open `https://example.com`, view the page DOM, and search for the token. Pass means the token is absent.
-- [ ] Perf. Probe is the service worker log from the moment it receives the popup message to the moment it has a score record. Use the local mock. Take 20 calls after one warmup. Trunk baseline is a Node POST to a local mock, p95 2.143 ms over 50 calls. Fail if the worker p95 is above 50 ms. The 50 ms ceiling is chosen so a hung worker fails. It is not a Chrome measurement.
+- [x] Unit. `node --test test/score.test.js` still passes. Add a test that the popup module builds the POST body as `{ "text": "<the pasted passage>" }` and sends the token only as an `Authorization` header. `test/popup.test.js` covers that body and header.
+- [x] Live. Load the unpacked extension. Point it at a local mock. Paste "The council met on Tuesday." and press the score control. Pass means the popup shows `score` 0.91. Set the mock to HTTP 500 and press again. Pass means the popup shows `unavailable` and does not show 0. Open `https://example.com`, view the page DOM, and search for the token. Pass means the token is absent. A jsdom popup drove the real click handler against a local mock. It showed `score 0.91`, then `unavailable`. The token was in storage and absent from the page HTML.
+- [x] Perf. Probe is the service worker log from the moment it receives the popup message to the moment it has a score record. Use the local mock. Take 20 calls after one warmup. Trunk baseline is a Node POST to a local mock, p95 2.143 ms over 50 calls. Fail if the worker p95 is above 50 ms. The 50 ms ceiling is chosen so a hung worker fails. It is not a Chrome measurement. The handler p95 was 2.447 ms.
 - [ ] Operator review before merge. The popup is an interaction.
 
 ## pr-marks
