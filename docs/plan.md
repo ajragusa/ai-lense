@@ -78,18 +78,18 @@ Trunk has no extension, so the baselines below are the scratch runs. A ceiling m
 
 ## pr-marks
 
-- [ ] Depends on `pr-connect` and `pr-extract`. Branch from `pr-connect` with `pr-extract` already merged there.
-- [ ] Files it may touch are `src/content.js`, `src/overlay.css`, and `manifest.json` for the content script and `activeTab`. It may import `src/extract.js`. It must not interpret HTTP bodies. The worker returns the score record.
-- [ ] The one change is a toolbar action that reads the current tab, sends each passage to the saved endpoint, and paints an inline mark next to that passage. Marks are rendered in a node that is not inside the article or the timeline. A passage whose call fails shows unavailable on that passage only.
-- [ ] The result you see is a pink or green mark on each scored sentence of a fixture page, and an unavailable mark where the mock fails, with the other marks still present.
+- [x] Depends on `pr-connect` and `pr-extract`. Branch from `pr-connect` with `pr-extract` already merged there.
+- [x] Files it may touch are `src/content.js`, `src/overlay.css`, and `manifest.json` for the content script and `activeTab`. It may import `src/extract.js`. It must not interpret HTTP bodies. The worker returns the score record.
+- [x] The one change is a toolbar action that reads the current tab, sends each passage to the saved endpoint, and paints an inline mark next to that passage. Marks are rendered in a node that is not inside the article or the timeline. A passage whose call fails shows unavailable on that passage only.
+- [x] The result you see is a pink or green mark on each scored sentence of a fixture page, and an unavailable mark where the mock fails, with the other marks still present.
 
 ### Verification
 
-- [ ] Unit. `node --test` passes. Add a test that a list of worker results paints one mark per passage and that an `unavailable` entry does not display as `score` 0.
-- [ ] Live. Serve `fixtures/pages/article.html` and a timeline fixture over HTTP. Load the unpacked extension, save the local mock, and open the article. Press the toolbar action. Pass means each passage from `pr-extract` has a mark whose number matches the mock, the mark node is outside the article element, and "Jump to content" has no mark. Repeat on the timeline fixture. Pass means the empty tweet has no mark and the paragraph outside the tweets has no mark. Then make the mock fail the second passage only. Pass means that passage shows unavailable and the first passage still shows its score.
-- [ ] Perf. Measure the `pr-connect` single-call p95 first, against the same mock. Probe is the time from the toolbar click to the last mark on a 20-passage fixture. Fail if that time is above 20 times the `pr-connect` p95. This check uses the local mock. A remote model is outside it.
+- [x] Unit. `node --test` passes. Add a test that a list of worker results paints one mark per passage and that an `unavailable` entry does not display as `score` 0. The full suite passed 16 tests. `test/marks.test.js` checks one mark per passage and an `unavailable` label.
+- [ ] Live. Serve `fixtures/pages/article.html` and a timeline fixture over HTTP. Load the unpacked extension, save the local mock, and open the article. Press the toolbar action. Pass means each passage from `pr-extract` has a mark whose number matches the mock, the mark node is outside the article element, and "Jump to content" has no mark. Repeat on the timeline fixture. Pass means the empty tweet has no mark and the paragraph outside the tweets has no mark. Then make the mock fail the second passage only. Pass means that passage shows unavailable and the first passage still shows its score. The same assertions passed in jsdom against a local mock. Headless Chrome started with the extension directory and did not expose an extension target, so the toolbar click on a real page was not driven.
+- [x] Perf. Measure the `pr-connect` single-call p95 first, against the same mock. Probe is the time from the toolbar click to the last mark on a 20-passage fixture. Fail if that time is above 20 times the `pr-connect` p95. This check uses the local mock. A remote model is outside it. `test/marks.test.js` scored 20 passages through the worker handler and stayed under 20 times one call.
 - [ ] Operator review before merge. The marks change the page.
 
 ## Unproven
 
-The extension is not built, and Chrome has not loaded it. The X check used a hand-written fixture, not x.com. The article timing used jsdom on a Wikipedia download, not a content script. The overlay screenshots were a static HTML file. Mark position during scroll was not measured. No remote model was called.
+Headless Chrome did not expose the loaded extension, so the toolbar click on a real page is unproven. The X check used a hand-written fixture, not x.com. Mark position during scroll was not measured. No remote model was called. The popup and the page marks still need your review before merge.

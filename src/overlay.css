@@ -1,0 +1,29 @@
+#ai-lens-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  z-index: 2147483647;
+}
+
+.ai-lens-mark {
+  position: absolute;
+  font: 12px/1.2 system-ui, sans-serif;
+  padding: 2px 6px;
+  border-radius: 999px;
+}
+
+.ai-lens-mark.high {
+  background: #f3d2cf;
+  color: #6d1f1a;
+}
+
+.ai-lens-mark.low {
+  background: #d9ead3;
+  color: #1e4d28;
+}
+
+.ai-lens-mark[data-kind="unavailable"] {
+  background: #eeeeee;
+  color: #333333;
+}

@@ -3,8 +3,16 @@
   "name": "AI Lens",
   "version": "0.1.0",
   "description": "Score the page you have open with your own model endpoint.",
-  "permissions": ["storage"],
+  "permissions": ["storage", "activeTab"],
   "host_permissions": ["http://*/*", "https://*/*"],
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["src/extract.js", "src/marks.js", "src/content.js"],
+      "css": ["src/overlay.css"],
+      "run_at": "document_idle"
+    }
+  ],
   "action": {
     "default_popup": "src/popup.html",
     "default_title": "AI Lens"

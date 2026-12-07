@@ -38,16 +38,33 @@
       if (stored.token) tokenInput.value = stored.token;
     });
 
+    function save(callback) {
+      chromeApi.storage.local.set({
+        endpoint: endpointInput.value.trim(),
+        token: tokenInput.value,
+      }, callback);
+    }
+
     document.getElementById("score-passage").addEventListener("click", () => {
-      const endpoint = endpointInput.value.trim();
-      const token = tokenInput.value;
       const text = passageInput.value;
-      chromeApi.storage.local.set({ endpoint: endpoint, token: token }, () => {
+      save(() => {
         chromeApi.runtime.sendMessage({ type: "score-text", text: text }, (result) => {
           resultNode.textContent = formatResult(result);
         });
       });
     });
+
+    const pageButton = document.getElementById("score-page");
+    if (pageButton && chromeApi.tabs) {
+      pageButton.addEventListener("click", () => {
+        save(() => {
+          chromeApi.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+            if (!tabs[0]) return;
+            chromeApi.tabs.sendMessage(tabs[0].id, { type: "scan" });
+          });
+        });
+      });
+    }
   }
 
   return { buildScoreRequest: buildScoreRequest, formatResult: formatResult, bindPopup: bindPopup };

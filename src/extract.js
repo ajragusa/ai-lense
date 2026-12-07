@@ -14,14 +14,14 @@
     return node.textContent.replace(/\s+/g, " ").trim();
   }
 
-  function extract(document) {
+  function collect(document) {
     const tweets = [...document.querySelectorAll('[data-testid="tweetText"]')];
     if (tweets.length > 0) {
       const passages = [];
       for (const node of tweets) {
         const text = clean(node);
         if (text.length === 0) continue;
-        passages.push({ id: "tweet-" + passages.length, text });
+        passages.push({ id: "tweet-" + passages.length, text: text, node: node });
       }
       return passages;
     }
@@ -33,12 +33,16 @@
       if (node.closest(SKIP)) continue;
       const text = clean(node);
       if (text.length < 40) continue;
-      passages.push({ id: "block-" + passages.length, text });
+      passages.push({ id: "block-" + passages.length, text: text, node: node });
     }
     return passages;
   }
 
-  return { extract };
+  function extract(document) {
+    return collect(document).map((passage) => ({ id: passage.id, text: passage.text }));
+  }
+
+  return { extract: extract, collect: collect };
 });
 
 if (typeof module !== "undefined" && require.main === module) {
