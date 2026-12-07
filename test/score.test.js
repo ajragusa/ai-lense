@@ -1,0 +1,46 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { interpret } = require("../src/score.js");
+const cases = require("../fixtures/responses/cases.json");
+
+const expected = [
+  { name: "classifier high", kind: "score", ai: 0.91 },
+  { name: "classifier human", kind: "score", ai: 0 },
+  { name: "chat json", kind: "score", ai: 0.64 },
+  { name: "chat with think", kind: "score", ai: 0.2 },
+  { name: "http 500", kind: "unavailable", reason: "http 500" },
+  { name: "empty 200", kind: "unavailable", reason: "not json" },
+  { name: "ok without a score", kind: "unavailable", reason: "no ai probability in 0..1" },
+  { name: "score above 1", kind: "unavailable", reason: "no ai probability in 0..1" },
+];
+
+test("fixture cases", () => {
+  assert.equal(cases.length, expected.length);
+  for (let i = 0; i < cases.length; i++) {
+    const entry = cases[i];
+    const want = expected[i];
+    assert.equal(entry.name, want.name);
+    const result = interpret(entry.status, entry.body);
+    assert.equal(result.kind, want.kind);
+    if (want.kind === "score") {
+      assert.equal(result.ai, want.ai);
+    } else {
+      assert.equal(Object.hasOwn(result, "ai"), false);
+      assert.equal(result.reason, want.reason);
+    }
+  }
+});
+
+test("payload.score of 0.5", () => {
+  const result = interpret(200, JSON.stringify({ score: 0.5 }));
+  assert.equal(result.kind, "score");
+  assert.equal(result.ai, 0.5);
+});
+
+test("payload.probability of 0.25", () => {
+  const result = interpret(200, JSON.stringify({ probability: "0.25" }));
+  assert.equal(result.kind, "score");
+  assert.equal(result.ai, 0.25);
+});

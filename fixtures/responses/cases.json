@@ -1,0 +1,42 @@
+[
+  {
+    "name": "classifier high",
+    "status": 200,
+    "body": "{\"ai\":0.91}"
+  },
+  {
+    "name": "classifier human",
+    "status": 200,
+    "body": "{\"ai\":0}"
+  },
+  {
+    "name": "chat json",
+    "status": 200,
+    "body": "{\"choices\":[{\"message\":{\"content\":\"{\\\"ai\\\":0.64}\"}}]}"
+  },
+  {
+    "name": "chat with think",
+    "status": 200,
+    "body": "{\"choices\":[{\"message\":{\"content\":\"<think>draft</think>{\\\"ai\\\":0.2}\"}}]}"
+  },
+  {
+    "name": "http 500",
+    "status": 500,
+    "body": ""
+  },
+  {
+    "name": "empty 200",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "name": "ok without a score",
+    "status": 200,
+    "body": "{\"ok\":true}"
+  },
+  {
+    "name": "score above 1",
+    "status": 200,
+    "body": "{\"ai\":1.4}"
+  }
+]

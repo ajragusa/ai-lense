@@ -1,0 +1,82 @@
+"use strict";
+
+const THINK_BLOCK = /<think>.*?<\/think>/s;
+
+function readProbability(payload) {
+  if (payload === null || typeof payload !== "object") return undefined;
+  if (payload.ai !== undefined && payload.ai !== null) return payload.ai;
+  if (payload.score !== undefined && payload.score !== null) return payload.score;
+  if (payload.probability !== undefined && payload.probability !== null) {
+    return payload.probability;
+  }
+  return undefined;
+}
+
+function asNumber(raw) {
+  if (typeof raw === "number") return raw;
+  if (typeof raw !== "string") return Number.NaN;
+  const text = raw.trim();
+  if (text === "") return Number.NaN;
+  return Number(text);
+}
+
+function interpret(httpStatus, bodyText) {
+  if (httpStatus < 200 || httpStatus >= 300) {
+    return { kind: "unavailable", reason: "http " + httpStatus };
+  }
+
+  let data;
+  try {
+    data = JSON.parse(bodyText);
+  } catch {
+    return { kind: "unavailable", reason: "not json" };
+  }
+
+  let payload = data;
+  const content = data?.choices?.[0]?.message?.content;
+  if (typeof content === "string") {
+    try {
+      payload = JSON.parse(content.replace(THINK_BLOCK, "").trim());
+    } catch {
+      return { kind: "unavailable", reason: "model text was not json" };
+    }
+  }
+
+  const ai = asNumber(readProbability(payload));
+  if (!Number.isFinite(ai) || ai < 0 || ai > 1) {
+    return { kind: "unavailable", reason: "no ai probability in 0..1" };
+  }
+  return { kind: "score", ai };
+}
+
+function bench(cases) {
+  const samples = new Array(200);
+  const span = cases.length;
+  for (let run = 0; run < 200; run++) {
+    const start = performance.now();
+    for (let call = 0; call < 1000; call++) {
+      const item = cases[call % span];
+      interpret(item.status, item.body);
+    }
+    samples[run] = performance.now() - start;
+  }
+  samples.sort((a, b) => a - b);
+  const p95 = samples[Math.floor(samples.length * 0.95)];
+  console.log("bench 1000 interprets x 200 runs, p95 ms " + p95.toFixed(3));
+  if (p95 > 2) process.exit(1);
+}
+
+if (require.main === module) {
+  const cases = require("../fixtures/responses/cases.json");
+  if (process.argv.includes("--bench")) {
+    bench(cases);
+  } else {
+    for (const item of cases) {
+      console.log(
+        item.name + " -> " + JSON.stringify(interpret(item.status, item.body))
+      );
+    }
+  }
+}
+
+module.exports = { interpret };

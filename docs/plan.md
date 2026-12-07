@@ -38,16 +38,16 @@ Trunk has no extension, so the baselines below are the scratch runs. A ceiling m
 
 ## pr-score
 
-- [ ] Depends on nothing. Branch from trunk.
-- [ ] Files it may touch are `src/score.js`, `test/score.test.js`, and `fixtures/responses/`. No manifest and no DOM code.
-- [ ] The one change is a function that turns an HTTP status and a body into `score` or `unavailable`.
-- [ ] The result you see is the eight fixture lines from the scratch run, with the same kinds.
+- [x] Depends on nothing. Branch from trunk.
+- [x] Files it may touch are `src/score.js`, `test/score.test.js`, and `fixtures/responses/`. No manifest and no DOM code.
+- [x] The one change is a function that turns an HTTP status and a body into `score` or `unavailable`.
+- [x] The result you see is the eight fixture lines from the scratch run, with the same kinds.
 
 ### Verification
 
-- [ ] Unit. `node --test test/score.test.js` passes. The human fixture stays `score` 0. The 500, the empty body, `{"ok":true}`, and `{"ai":1.4}` stay `unavailable`.
-- [ ] Live. `node src/score.js` prints those eight lines. Pass means each line matches the fixture kind above.
-- [ ] Perf. Probe is 1000 interpretations, 200 runs, in Node. Trunk baseline p95 is 0.917 ms. Fail if p95 is above 2 ms. The 2 ms ceiling sits above the scratch max of 1.446 ms. It covers the normalizer only, not a network call.
+- [x] Unit. `node --test test/score.test.js` passes. The human fixture stays `score` 0. The 500, the empty body, `{"ok":true}`, and `{"ai":1.4}` stay `unavailable`. Ran on Dec 6, 2026, at about 11:40 PM ET. 3 tests passed.
+- [x] Live. `node src/score.js` prints those eight lines. Pass means each line matches the fixture kind above. The run printed the eight lines with those kinds.
+- [x] Perf. Probe is 1000 interpretations, 200 runs, in Node. Trunk baseline p95 is 0.917 ms. Fail if p95 is above 2 ms. The 2 ms ceiling sits above the scratch max of 1.446 ms. It covers the normalizer only, not a network call. The landed run p95 was 0.971 ms.
 
 ## pr-extract
 
