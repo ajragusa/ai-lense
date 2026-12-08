@@ -8,7 +8,14 @@
     root.AILens = Object.assign(root.AILens || {}, api);
   }
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  function band(ai) {
+    if (ai < 0.4) return "green";
+    if (ai < 0.7) return "yellow";
+    return "red";
+  }
+
   function label(result) {
+    if (result && result.kind === "reason") return result.reason;
     if (!result || result.kind !== "score") return "unavailable";
     return "AI " + result.ai;
   }
@@ -25,13 +32,16 @@
       const mark = document.createElement("div");
       mark.className = "ai-lens-mark";
       mark.dataset.passageId = passage.id;
-      if (!result || result.kind !== "score") {
-        mark.dataset.kind = "unavailable";
-        mark.textContent = "unavailable";
-      } else {
+      mark.textContent = label(result);
+      if (result && result.kind === "score") {
         mark.dataset.kind = "score";
-        mark.textContent = label(result);
-        mark.classList.add(result.ai >= 0.5 ? "high" : "low");
+        mark.classList.add(band(result.ai));
+      } else if (result && result.kind === "reason") {
+        mark.dataset.kind = "reason";
+        mark.classList.add("grey");
+      } else {
+        mark.dataset.kind = "unavailable";
+        mark.classList.add("grey");
       }
       if (passage.node && passage.node.getBoundingClientRect) {
         const rect = passage.node.getBoundingClientRect();
