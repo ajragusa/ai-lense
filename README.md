@@ -24,11 +24,30 @@ npm test
 
 **Your LLM** is the default. Set the chat-completions URL. Fill in **Model** only when the server requires a name. The extension sends a chat prompt and reads `{"ai": ...}` from the reply. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL. The body is `messages`. The system message asks for JSON `{"ai": <number from 0 through 1>}`. The passage is the user message. `model` is included only when that field is non-empty.
 
-**Custom Scorer** is for a program you run. The score comes from token probabilities or a classifier, which a chat call does not return. Set that program's URL. There is no model field. The body is `{ "text": "<passage>" }`. The program returns `ai`, `score`, `probability`, or a chat completion whose content is that JSON. `src/score.js` already accepts those replies. This repository does not ship that program.
+**Custom Scorer** is for a program you run. The score comes from token probabilities or a classifier, which a chat call does not return. Set that program's URL. There is no model field. The body is `{ "text": "<passage>" }`. The program returns `ai`, `score`, `probability`, or a chat completion whose content is that JSON. `src/score.js` already accepts those replies. The program in this repository is `scorer/`, below.
 
 Each mode keeps its own URL, model, and token. Switching modes does not clear the other mode. An endpoint saved by an older build loads into **Your LLM**.
 
 The token goes out only as an `Authorization: Bearer` header. The page does not receive the token.
+
+## Hosted scorer
+
+`scorer/` is a separate program. The extension does not import it. It loads one GGUF and scores a passage with the Fast-DetectGPT one-pass curvature. The same forward pass samples and scores. It does not call a chat-completions URL.
+
+```bash
+pip install -r scorer/requirements.txt
+SCORER_TOKEN=replace-me MODEL_PATH=/path/to/model.gguf python -m scorer.server
+```
+
+The process listens on port `8787`. Put HTTPS in front of it.
+
+`POST /score` with `{"text": "<passage>"}` and `Authorization: Bearer <token>`. `SCORER_TOKEN` is the shared secret. A missing or wrong token is HTTP 401. A passage under 100 tokens returns `200` with `{"reason": "not enough to score"}` and no `ai`. A longer passage returns `200` with `{"ai": <number from 0 through 1>, "raw": <curvature>}`. Raw curvature `0` is the detector cut, and that cut is `ai` `0.5`. A body over 64 KiB is HTTP 413. A passage longer than the loaded context is HTTP 400. One forward pass runs at a time. A ninth request waiting on that pass is HTTP 429.
+
+The passage text and the bearer token are not written to logs, spans, or metrics. `OTEL_SERVICE_NAME` is `ai-lens-scorer`. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to export. The process still starts and scores when that variable is unset. Each `POST /score` is a span with a child span around the forward pass.
+
+```bash
+python -m unittest discover -s scorer/tests
+```
 
 An article yields `p` and `blockquote` text of at least 40 characters. A page with `data-testid="tweetText"` yields those tweets only. Marks are drawn in a node outside the article.
 
