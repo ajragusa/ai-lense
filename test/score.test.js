@@ -53,3 +53,13 @@ test("payload.probability of 0.25", () => {
   assert.equal(result.kind, "score");
   assert.equal(result.ai, 0.25);
 });
+
+test("a body with only the short-passage reason has no ai", () => {
+  const short = interpret(200, JSON.stringify({ reason: "not enough to score" }));
+  assert.equal(short.kind, "reason");
+  assert.equal(short.reason, "not enough to score");
+  assert.equal(Object.hasOwn(short, "ai"), false);
+  const failed = interpret(500, "");
+  assert.equal(failed.kind, "unavailable");
+  assert.equal(Object.hasOwn(failed, "ai"), false);
+});

@@ -123,15 +123,15 @@ The four slices above are landed. The extension currently always sends a chat-co
 
 ## pr-bands
 
-- [ ] Depends on `pr-modes`. Branch from `pr-modes`.
-- [ ] Files it may touch are `src/score.js`, `src/marks.js`, `src/overlay.css`, `src/popup.js` for the result line only, `test/score.test.js`, and `test/marks.test.js`. It must not change the POST body and it must not add the scorer server.
-- [ ] The one change is how a number and a short passage are shown. Under `0.4` the mark is green. From `0.4` up to `0.7` the mark is yellow. At `0.7` and above the mark is red. A `200` body `{"reason": "not enough to score"}` with no `ai` is its own result, and the mark and the popup print those words in grey. A failed call still prints `unavailable` in grey.
-- [ ] The result you see on a fixture page is a green mark, a yellow mark, a red mark, a grey "not enough to score" mark, and a grey unavailable mark, each on its own passage.
+- [x] Depends on `pr-modes`. Branch from `pr-modes`.
+- [x] Files it may touch are `src/score.js`, `src/marks.js`, `src/overlay.css`, `src/popup.js` for the result line only, `test/score.test.js`, and `test/marks.test.js`. It must not change the POST body and it must not add the scorer server.
+- [x] The one change is how a number and a short passage are shown. Under `0.4` the mark is green. From `0.4` up to `0.7` the mark is yellow. At `0.7` and above the mark is red. A `200` body `{"reason": "not enough to score"}` with no `ai` is its own result, and the mark and the popup print those words in grey. A failed call still prints `unavailable` in grey.
+- [x] The result you see on a fixture page is a green mark, a yellow mark, a red mark, a grey "not enough to score" mark, and a grey unavailable mark, each on its own passage.
 
 ### Verification
 
-- [ ] Unit. `node --test` passes. `{"ai": 0.39}` is green, `{"ai": 0.4}` and `{"ai": 0.69}` are yellow, and `{"ai": 0.7}` is red. `{"reason": "not enough to score"}` prints that phrase and has no `ai`. HTTP 500 still prints `unavailable` and does not print 0.
-- [ ] Live. Load the unpacked extension against a local mock that returns those five bodies across five passages. Pass means the marks use those colors and those words, and the popup prints "not enough to score" for that body.
+- [x] Unit. `node --test` passes. `{"ai": 0.39}` is green, `{"ai": 0.4}` and `{"ai": 0.69}` are yellow, and `{"ai": 0.7}` is red. `{"reason": "not enough to score"}` prints that phrase and has no `ai`. HTTP 500 still prints `unavailable` and does not print 0. Ran on Dec 7, 2026, at about 10:50 PM ET. 26 tests passed.
+- [ ] Live. Load the unpacked extension against a local mock that returns those five bodies across five passages. Pass means the marks use those colors and those words, and the popup prints "not enough to score" for that body. A jsdom page painted those five results, including grey "not enough to score". Headless Chrome with the extension directory timed out and did not expose an extension target, so the toolbar click on a real page is still open.
 - [ ] Operator review before merge. The marks change the page.
 
 ## pr-scorer

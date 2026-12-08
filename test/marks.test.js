@@ -8,6 +8,7 @@ const path = require("path");
 const { JSDOM } = require("jsdom");
 const { collect } = require("../src/extract.js");
 const { paintMarks } = require("../src/marks.js");
+const { interpret } = require("../src/score.js");
 const { handleScoreText, handleScoreTexts } = require("../src/background.js");
 
 function documentFrom(name) {
@@ -41,9 +42,64 @@ test("timeline marks the tweet and not the outside paragraph", () => {
   assert.equal(passages.length, 1);
   assert.equal(overlay.children.length, 1);
   assert.equal(overlay.children[0].textContent, "AI 0.2");
-  assert.equal(overlay.children[0].classList.contains("low"), true);
+  assert.equal(overlay.children[0].classList.contains("green"), true);
   const article = document.querySelector("article");
   assert.equal(article.contains(overlay), false);
+});
+
+test("marks use the score bands and grey words", () => {
+  const dom = new JSDOM("<!doctype html><body><p></p><p></p><p></p><p></p><p></p><p></p></body>");
+  const document = dom.window.document;
+  const nodes = [...document.querySelectorAll("p")];
+  const passages = nodes.map((node, index) => ({ id: "p" + index, text: "passage " + index, node }));
+  const results = [
+    { kind: "score", ai: 0.39 },
+    { kind: "score", ai: 0.4 },
+    { kind: "score", ai: 0.69 },
+    { kind: "score", ai: 0.7 },
+    { kind: "reason", reason: "not enough to score" },
+    { kind: "unavailable", reason: "http 500" },
+  ];
+  const overlay = paintMarks(document, passages, results);
+  assert.equal(overlay.children[0].classList.contains("green"), true);
+  assert.equal(overlay.children[0].textContent, "AI 0.39");
+  assert.equal(overlay.children[1].classList.contains("yellow"), true);
+  assert.equal(overlay.children[2].classList.contains("yellow"), true);
+  assert.equal(overlay.children[3].classList.contains("red"), true);
+  assert.equal(overlay.children[4].textContent, "not enough to score");
+  assert.equal(overlay.children[4].classList.contains("grey"), true);
+  assert.equal(overlay.children[5].textContent, "unavailable");
+  assert.equal(overlay.children[5].classList.contains("grey"), true);
+  assert.equal(overlay.children[5].textContent.includes("0"), false);
+});
+
+test("five local bodies paint green, yellow, red, and grey", () => {
+  const bodies = [
+    [200, JSON.stringify({ ai: 0.39 })],
+    [200, JSON.stringify({ ai: 0.55 })],
+    [200, JSON.stringify({ ai: 0.91 })],
+    [200, JSON.stringify({ reason: "not enough to score" })],
+    [500, ""],
+  ];
+  const results = bodies.map(([status, body]) => interpret(status, body));
+  const dom = new JSDOM("<!doctype html><body><article><p></p><p></p><p></p><p></p><p></p></article></body>");
+  const document = dom.window.document;
+  const nodes = [...document.querySelectorAll("p")];
+  const passages = nodes.map((node, index) => ({ id: "p" + index, text: "passage " + index, node }));
+  const overlay = paintMarks(document, passages, results);
+  const css = fs.readFileSync(path.join(__dirname, "..", "src", "overlay.css"), "utf8");
+  assert.equal(overlay.children[0].classList.contains("green"), true);
+  assert.equal(overlay.children[1].classList.contains("yellow"), true);
+  assert.equal(overlay.children[2].classList.contains("red"), true);
+  assert.equal(overlay.children[3].textContent, "not enough to score");
+  assert.equal(overlay.children[3].classList.contains("grey"), true);
+  assert.equal(overlay.children[4].textContent, "unavailable");
+  assert.equal(overlay.children[4].textContent.includes("0"), false);
+  assert.match(css, /\.ai-lens-mark\.green[\s\S]*#d9ead3/);
+  assert.match(css, /\.ai-lens-mark\.yellow[\s\S]*#fff2cc/);
+  assert.match(css, /\.ai-lens-mark\.red[\s\S]*#f3d2cf/);
+  assert.match(css, /\.ai-lens-mark\.grey[\s\S]*#eeeeee/);
+  assert.equal(document.querySelector("article").contains(overlay), false);
 });
 
 test("content script does not read the token or interpret HTTP", () => {

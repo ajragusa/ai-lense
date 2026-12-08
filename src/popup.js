@@ -54,7 +54,13 @@
 
   function formatResult(result) {
     if (result && result.kind === "score") return "score " + result.ai;
+    if (result && result.kind === "reason") return result.reason;
     return "unavailable";
+  }
+
+  function showResult(node, result) {
+    node.textContent = formatResult(result);
+    node.style.color = result && result.kind === "score" ? "" : "#333333";
   }
 
   function readSettings(stored) {
@@ -169,7 +175,7 @@
       const text = passageInput.value;
       persist(() => {
         chromeApi.runtime.sendMessage({ type: "score-text", text: text }, (result) => {
-          resultNode.textContent = formatResult(result);
+          showResult(resultNode, result);
         });
       });
     });
@@ -190,6 +196,7 @@
   return {
     buildScoreRequest: buildScoreRequest,
     formatResult: formatResult,
+    showResult: showResult,
     bindPopup: bindPopup,
     readSettings: readSettings,
     activeFields: activeFields,

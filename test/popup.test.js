@@ -9,6 +9,7 @@ const { JSDOM } = require("jsdom");
 const {
   buildScoreRequest,
   formatResult,
+  showResult,
   bindPopup,
   readSettings,
   LLM_HELP,
@@ -67,6 +68,19 @@ test("formatResult never prints a failed call as score 0", () => {
   assert.equal(formatResult({ kind: "score", ai: 0.91 }), "score 0.91");
   assert.equal(formatResult({ kind: "score", ai: 0 }), "score 0");
   assert.equal(formatResult({ kind: "unavailable", reason: "http 500" }), "unavailable");
+  assert.equal(formatResult({ kind: "reason", reason: "not enough to score" }), "not enough to score");
+});
+
+test("the popup prints a short passage in grey", () => {
+  const dom = new JSDOM("<p id=\"result\"></p>");
+  const node = dom.window.document.getElementById("result");
+  showResult(node, { kind: "reason", reason: "not enough to score" });
+  assert.equal(node.textContent, "not enough to score");
+  assert.equal(node.style.color, "rgb(51, 51, 51)");
+  showResult(node, { kind: "unavailable", reason: "http 500" });
+  assert.equal(node.textContent, "unavailable");
+  assert.equal(node.style.color, "rgb(51, 51, 51)");
+  assert.equal(node.textContent.includes("0"), false);
 });
 
 function listen(handler) {

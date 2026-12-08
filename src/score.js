@@ -55,11 +55,15 @@ function interpret(httpStatus, bodyText) {
     }
   }
 
-  const ai = asNumber(readProbability(payload));
-  if (!Number.isFinite(ai) || ai < 0 || ai > 1) {
-    return { kind: "unavailable", reason: "no ai probability in 0..1" };
+  const raw = readProbability(payload);
+  const ai = asNumber(raw);
+  if (Number.isFinite(ai) && ai >= 0 && ai <= 1) {
+    return { kind: "score", ai };
   }
-  return { kind: "score", ai };
+  if (raw === undefined && payload && payload.reason === "not enough to score") {
+    return { kind: "reason", reason: "not enough to score" };
+  }
+  return { kind: "unavailable", reason: "no ai probability in 0..1" };
 }
 
 function bench(cases) {

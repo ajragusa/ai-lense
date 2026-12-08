@@ -13,17 +13,22 @@
   border-radius: 999px;
 }
 
-.ai-lens-mark.high {
-  background: #f3d2cf;
-  color: #6d1f1a;
-}
-
-.ai-lens-mark.low {
+.ai-lens-mark.green {
   background: #d9ead3;
   color: #1e4d28;
 }
 
-.ai-lens-mark[data-kind="unavailable"] {
+.ai-lens-mark.yellow {
+  background: #fff2cc;
+  color: #7a5b00;
+}
+
+.ai-lens-mark.red {
+  background: #f3d2cf;
+  color: #6d1f1a;
+}
+
+.ai-lens-mark.grey {
   background: #eeeeee;
   color: #333333;
 }
