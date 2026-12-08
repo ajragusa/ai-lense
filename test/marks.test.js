@@ -66,8 +66,7 @@ test("a failed second passage leaves the first score in place", async () => {
     let raw = "";
     req.on("data", (chunk) => { raw += chunk; });
     req.on("end", () => {
-      const body = JSON.parse(raw);
-      if (String(body.text).includes("FAILPASSAGE")) {
+      if (raw.includes("FAILPASSAGE")) {
         res.writeHead(500);
         res.end("");
         return;

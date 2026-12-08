@@ -20,6 +20,19 @@ function asNumber(raw) {
   return Number(text);
 }
 
+function parseModelJson(text) {
+  let cleaned = text.replace(THINK_BLOCK, "").trim();
+  cleaned = cleaned.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start === -1 || end <= start) throw new Error("not json");
+    return JSON.parse(cleaned.slice(start, end + 1));
+  }
+}
+
 function interpret(httpStatus, bodyText) {
   if (httpStatus < 200 || httpStatus >= 300) {
     return { kind: "unavailable", reason: "http " + httpStatus };
@@ -36,7 +49,7 @@ function interpret(httpStatus, bodyText) {
   const content = data?.choices?.[0]?.message?.content;
   if (typeof content === "string") {
     try {
-      payload = JSON.parse(content.replace(THINK_BLOCK, "").trim());
+      payload = parseModelJson(content);
     } catch {
       return { kind: "unavailable", reason: "model text was not json" };
     }

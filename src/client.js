@@ -21,11 +21,11 @@
     };
   }
 
-  async function scoreText(endpoint, token, text, fetchImpl) {
+  async function scoreText(endpoint, token, text, fetchImpl, model) {
     const usedFetch = fetchImpl || fetch;
     const { interpret, buildScoreRequest } = parts();
     if (!endpoint) return { kind: "unavailable", reason: "no endpoint" };
-    const request = buildScoreRequest(endpoint, token, text);
+    const request = buildScoreRequest(endpoint, token, text, model);
     const response = await usedFetch(request.url, {
       method: request.method,
       headers: request.headers,
@@ -35,10 +35,10 @@
     return interpret(response.status, body);
   }
 
-  async function scoreTexts(endpoint, token, texts, fetchImpl) {
+  async function scoreTexts(endpoint, token, texts, fetchImpl, model) {
     const results = [];
     for (const text of texts) {
-      results.push(await scoreText(endpoint, token, text, fetchImpl));
+      results.push(await scoreText(endpoint, token, text, fetchImpl, model));
     }
     return results;
   }

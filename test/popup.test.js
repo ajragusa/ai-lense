@@ -10,11 +10,20 @@ const { handleScoreText } = require("../src/background.js");
 const PASSAGE = "The council met on Tuesday.";
 
 test("popup request keeps the token out of the body", () => {
-  const request = buildScoreRequest("http://127.0.0.1:9/score", "secret-token", PASSAGE);
+  const request = buildScoreRequest("http://127.0.0.1:9/v1/chat/completions", "secret-token", PASSAGE, "local");
+  const body = JSON.parse(request.body);
   assert.equal(request.method, "POST");
-  assert.equal(request.body, JSON.stringify({ text: PASSAGE }));
+  assert.equal(body.model, "local");
+  assert.equal(body.messages[1].content, PASSAGE);
+  assert.equal(body.messages[0].role, "system");
   assert.equal(request.headers.authorization, "Bearer secret-token");
   assert.equal(request.body.includes("secret-token"), false);
+  assert.equal(Object.hasOwn(body, "text"), false);
+});
+
+test("an empty model is left off the chat request", () => {
+  const body = JSON.parse(buildScoreRequest("http://127.0.0.1:9/v1/chat/completions", "", PASSAGE, "").body);
+  assert.equal(Object.hasOwn(body, "model"), false);
 });
 
 test("a missing token adds no authorization header", () => {

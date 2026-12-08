@@ -20,21 +20,21 @@ if (typeof importScripts === "function") {
 
   function readConfig(chromeApi) {
     return new Promise((resolve) => {
-      chromeApi.storage.local.get(["endpoint", "token"], resolve);
+      chromeApi.storage.local.get(["endpoint", "token", "model"], resolve);
     });
   }
 
   async function handleScoreText(text, chromeApi, fetchImpl) {
     const started = performance.now();
     const stored = await readConfig(chromeApi);
-    const result = await lens().scoreText(stored.endpoint, stored.token, text, fetchImpl);
+    const result = await lens().scoreText(stored.endpoint, stored.token, text, fetchImpl, stored.model);
     return { result: result, elapsedMs: performance.now() - started };
   }
 
   async function handleScoreTexts(texts, chromeApi, fetchImpl) {
     const started = performance.now();
     const stored = await readConfig(chromeApi);
-    const results = await lens().scoreTexts(stored.endpoint, stored.token, texts, fetchImpl);
+    const results = await lens().scoreTexts(stored.endpoint, stored.token, texts, fetchImpl, stored.model);
     return { results: results, elapsedMs: performance.now() - started };
   }
 

@@ -22,8 +22,10 @@ npm test
 5. Set the endpoint URL and, if the endpoint needs one, a bearer token.
 6. Paste a passage and press **Score passage**, or press **Score this page** on an http or https tab.
 
-The service worker sends `POST` with a JSON body `{ "text": "..." }`. The token goes out only as an `Authorization: Bearer` header. The page does not receive the token.
+Set **Endpoint** to a chat-completions URL, such as `http://127.0.0.1:8080/v1/chat/completions`. **Model** is optional. Fill it in when the server requires a model name. The token goes out only as an `Authorization: Bearer` header. The page does not receive the token.
+
+The service worker sends a chat request. The system message asks for JSON `{"ai": <number from 0 through 1>}`, and the passage is the user message. The extension reads that number from the reply.
 
 An article yields `p` and `blockquote` text of at least 40 characters. A page with `data-testid="tweetText"` yields those tweets only. Marks are drawn in a node outside the article.
 
-The endpoint can answer with `{ "ai": 0.91 }`, `{ "score": 0.5 }`, `{ "probability": "0.25" }`, or a chat completion whose message content is that JSON.
+A direct `{ "ai": 0.91 }` body still counts, and so do `score` and `probability`. The usual reply is a chat completion whose message content is that JSON.

@@ -39,6 +39,15 @@ test("payload.score of 0.5", () => {
   assert.equal(result.ai, 0.5);
 });
 
+test("chat reply wrapped in a fence", () => {
+  const body = JSON.stringify({
+    choices: [{ message: { content: "```json\n{\"ai\": 0.7}\n```" } }],
+  });
+  const result = interpret(200, body);
+  assert.equal(result.kind, "score");
+  assert.equal(result.ai, 0.7);
+});
+
 test("payload.probability of 0.25", () => {
   const result = interpret(200, JSON.stringify({ probability: "0.25" }));
   assert.equal(result.kind, "score");
