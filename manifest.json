@@ -3,7 +3,7 @@
   "name": "AI Lens",
   "version": "0.1.0",
   "description": "Score the page you have open with your own model endpoint.",
-  "permissions": ["storage", "activeTab"],
+  "permissions": ["storage", "activeTab", "scripting"],
   "host_permissions": ["http://*/*", "https://*/*"],
   "content_scripts": [
     {
