@@ -19,12 +19,16 @@ npm test
 2. Turn on Developer mode.
 3. Choose Load unpacked and select this directory.
 4. Open the AI Lens popup.
-5. Set the endpoint URL and, if the endpoint needs one, a bearer token.
+5. Choose **Your LLM** or **Custom Scorer**.
 6. Paste a passage and press **Score passage**, or press **Score this page** on an http or https tab.
 
-Set **Endpoint** to a chat-completions URL, such as `http://127.0.0.1:8080/v1/chat/completions`. **Model** is optional. Fill it in when the server requires a model name. The token goes out only as an `Authorization: Bearer` header. The page does not receive the token.
+**Your LLM** is the default. Set the chat-completions URL. Fill in **Model** only when the server requires a name. The extension sends a chat prompt and reads `{"ai": ...}` from the reply. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL. The body is `messages`. The system message asks for JSON `{"ai": <number from 0 through 1>}`. The passage is the user message. `model` is included only when that field is non-empty.
 
-The service worker sends a chat request. The system message asks for JSON `{"ai": <number from 0 through 1>}`, and the passage is the user message. The extension reads that number from the reply.
+**Custom Scorer** is for a program you run. The score comes from token probabilities or a classifier, which a chat call does not return. Set that program's URL. There is no model field. The body is `{ "text": "<passage>" }`. The program returns `ai`, `score`, `probability`, or a chat completion whose content is that JSON. `src/score.js` already accepts those replies. This repository does not ship that program.
+
+Each mode keeps its own URL, model, and token. Switching modes does not clear the other mode. An endpoint saved by an older build loads into **Your LLM**.
+
+The token goes out only as an `Authorization: Bearer` header. The page does not receive the token.
 
 An article yields `p` and `blockquote` text of at least 40 characters. A page with `data-testid="tweetText"` yields those tweets only. Marks are drawn in a node outside the article.
 

@@ -11,19 +11,39 @@
     api.bindPopup(document, chrome);
   }
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
-  function buildScoreRequest(endpoint, token, text, model) {
-    const headers = { "content-type": "application/json" };
-    if (token) headers.authorization = "Bearer " + token;
+  const LLM = "llm";
+  const SCORER = "scorer";
+  const STORAGE_KEYS = [
+    "mode",
+    "endpoint",
+    "token",
+    "model",
+    "llmEndpoint",
+    "llmModel",
+    "llmToken",
+    "scorerEndpoint",
+    "scorerToken",
+  ];
+
+  function chatPayload(text, model) {
     const payload = {
       messages: [
         {
           role: "system",
-          content: "Score whether the passage is machine-written. Reply with only JSON {\"ai\": <number from 0 through 1>}. 0 is human. 1 is machine-written.",
+          content:
+            'Score whether the passage is machine-written. Reply with only JSON {"ai": <number from 0 through 1>}. 0 is human. 1 is machine-written.',
         },
         { role: "user", content: text },
       ],
     };
     if (model) payload.model = model;
+    return payload;
+  }
+
+  function buildScoreRequest(endpoint, token, text, model, mode) {
+    const headers = { "content-type": "application/json" };
+    if (token) headers.authorization = "Bearer " + token;
+    const payload = mode === SCORER ? { text: text } : chatPayload(text, model);
     return {
       url: endpoint,
       method: "POST",
@@ -37,30 +57,117 @@
     return "unavailable";
   }
 
+  function readSettings(stored) {
+    const data = stored || {};
+    if (data.mode === LLM || data.mode === SCORER) {
+      return {
+        mode: data.mode,
+        llmEndpoint: data.llmEndpoint || "",
+        llmModel: data.llmModel || "",
+        llmToken: data.llmToken || "",
+        scorerEndpoint: data.scorerEndpoint || "",
+        scorerToken: data.scorerToken || "",
+      };
+    }
+    return {
+      mode: LLM,
+      llmEndpoint: data.endpoint || "",
+      llmModel: data.model || "",
+      llmToken: data.token || "",
+      scorerEndpoint: "",
+      scorerToken: "",
+    };
+  }
+
+  function activeFields(settings) {
+    if (settings.mode === SCORER) {
+      return {
+        endpoint: settings.scorerEndpoint,
+        token: settings.scorerToken,
+        model: "",
+        mode: SCORER,
+      };
+    }
+    return {
+      endpoint: settings.llmEndpoint,
+      token: settings.llmToken,
+      model: settings.llmModel,
+      mode: LLM,
+    };
+  }
+
+  function toStored(settings) {
+    return {
+      mode: settings.mode,
+      llmEndpoint: settings.llmEndpoint,
+      llmModel: settings.llmModel,
+      llmToken: settings.llmToken,
+      scorerEndpoint: settings.scorerEndpoint,
+      scorerToken: settings.scorerToken,
+    };
+  }
+
+  const LLM_HELP =
+    'The extension sends a chat prompt and reads {"ai": ...} from the reply. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL.';
+  const SCORER_HELP =
+    "You run a program that receives the passage and returns the number. Use this when the score comes from token probabilities or a classifier, which a chat call does not return.";
+
   function bindPopup(document, chromeApi) {
     const endpointInput = document.getElementById("endpoint");
     const tokenInput = document.getElementById("token");
     const modelInput = document.getElementById("model");
     const passageInput = document.getElementById("passage");
     const resultNode = document.getElementById("result");
+    const modelRow = document.getElementById("model-row");
+    const helpNode = document.getElementById("mode-help");
+    let settings = readSettings({});
 
-    chromeApi.storage.local.get(["endpoint", "token", "model"], (stored) => {
-      if (stored.endpoint) endpointInput.value = stored.endpoint;
-      if (stored.token) tokenInput.value = stored.token;
-      if (modelInput && stored.model) modelInput.value = stored.model;
+    function paint() {
+      const active = activeFields(settings);
+      endpointInput.value = active.endpoint;
+      tokenInput.value = active.token;
+      if (modelInput) modelInput.value = active.model;
+      if (modelRow) modelRow.hidden = settings.mode === SCORER;
+      if (helpNode) helpNode.textContent = settings.mode === SCORER ? SCORER_HELP : LLM_HELP;
+      document.querySelectorAll('input[name="mode"]').forEach((radio) => {
+        radio.checked = radio.value === settings.mode;
+      });
+    }
+
+    function capture() {
+      if (settings.mode === SCORER) {
+        settings.scorerEndpoint = endpointInput.value.trim();
+        settings.scorerToken = tokenInput.value;
+        return;
+      }
+      settings.llmEndpoint = endpointInput.value.trim();
+      settings.llmToken = tokenInput.value;
+      settings.llmModel = modelInput ? modelInput.value.trim() : "";
+    }
+
+    function persist(callback) {
+      capture();
+      chromeApi.storage.local.set(toStored(settings), callback);
+    }
+
+    chromeApi.storage.local.get(STORAGE_KEYS, (stored) => {
+      settings = readSettings(stored);
+      paint();
     });
 
-    function save(callback) {
-      chromeApi.storage.local.set({
-        endpoint: endpointInput.value.trim(),
-        token: tokenInput.value,
-        model: modelInput ? modelInput.value.trim() : "",
-      }, callback);
-    }
+    document.querySelectorAll('input[name="mode"]').forEach((radio) => {
+      radio.addEventListener("change", () => {
+        if (!radio.checked) return;
+        capture();
+        settings.mode = radio.value === SCORER ? SCORER : LLM;
+        paint();
+        chromeApi.storage.local.set(toStored(settings));
+      });
+    });
 
     document.getElementById("score-passage").addEventListener("click", () => {
       const text = passageInput.value;
-      save(() => {
+      persist(() => {
         chromeApi.runtime.sendMessage({ type: "score-text", text: text }, (result) => {
           resultNode.textContent = formatResult(result);
         });
@@ -70,7 +177,7 @@
     const pageButton = document.getElementById("score-page");
     if (pageButton && chromeApi.tabs) {
       pageButton.addEventListener("click", () => {
-        save(() => {
+        persist(() => {
           chromeApi.tabs.query({ active: true, currentWindow: true }, (tabs) => {
             if (!tabs[0]) return;
             chromeApi.tabs.sendMessage(tabs[0].id, { type: "scan" });
@@ -80,5 +187,13 @@
     }
   }
 
-  return { buildScoreRequest: buildScoreRequest, formatResult: formatResult, bindPopup: bindPopup };
+  return {
+    buildScoreRequest: buildScoreRequest,
+    formatResult: formatResult,
+    bindPopup: bindPopup,
+    readSettings: readSettings,
+    activeFields: activeFields,
+    LLM_HELP: LLM_HELP,
+    SCORER_HELP: SCORER_HELP,
+  };
 });

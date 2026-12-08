@@ -18,23 +18,48 @@ if (typeof importScripts === "function") {
     return globalThis.AILens;
   }
 
+  function settingsApi() {
+    if (typeof module === "object" && module.exports) return require("./popup.js");
+    return globalThis.AILens;
+  }
+
   function readConfig(chromeApi) {
     return new Promise((resolve) => {
-      chromeApi.storage.local.get(["endpoint", "token", "model"], resolve);
+      chromeApi.storage.local.get(
+        ["mode", "endpoint", "token", "model", "llmEndpoint", "llmModel", "llmToken", "scorerEndpoint", "scorerToken"],
+        (stored) => {
+          const popup = settingsApi();
+          resolve(popup.activeFields(popup.readSettings(stored)));
+        }
+      );
     });
   }
 
   async function handleScoreText(text, chromeApi, fetchImpl) {
     const started = performance.now();
     const stored = await readConfig(chromeApi);
-    const result = await lens().scoreText(stored.endpoint, stored.token, text, fetchImpl, stored.model);
+    const result = await lens().scoreText(
+      stored.endpoint,
+      stored.token,
+      text,
+      fetchImpl,
+      stored.model,
+      stored.mode
+    );
     return { result: result, elapsedMs: performance.now() - started };
   }
 
   async function handleScoreTexts(texts, chromeApi, fetchImpl) {
     const started = performance.now();
     const stored = await readConfig(chromeApi);
-    const results = await lens().scoreTexts(stored.endpoint, stored.token, texts, fetchImpl, stored.model);
+    const results = await lens().scoreTexts(
+      stored.endpoint,
+      stored.token,
+      texts,
+      fetchImpl,
+      stored.model,
+      stored.mode
+    );
     return { results: results, elapsedMs: performance.now() - started };
   }
 
