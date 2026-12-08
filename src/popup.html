@@ -9,13 +9,27 @@
     input, textarea { width: 100%; box-sizing: border-box; }
     button { margin-top: 8px; }
     #result { margin-top: 12px; font-weight: 600; }
+    fieldset { border: 0; margin: 0; padding: 0; }
+    .mode { display: flex; gap: 12px; }
+    .mode label { display: inline-flex; gap: 4px; margin: 0; align-items: center; }
+    #mode-help { margin: 8px 0; }
   </style>
 </head>
 <body>
-  <label for="endpoint">Endpoint</label>
+  <fieldset>
+    <legend>Mode</legend>
+    <div class="mode">
+      <label><input type="radio" name="mode" value="llm" checked> Your LLM</label>
+      <label><input type="radio" name="mode" value="scorer"> Custom Scorer</label>
+    </div>
+  </fieldset>
+  <p id="mode-help"></p>
+  <label for="endpoint">URL</label>
   <input id="endpoint" type="url" placeholder="http://127.0.0.1:8080/v1/chat/completions">
-  <label for="model">Model</label>
-  <input id="model" type="text" placeholder="optional, if the server requires one">
+  <div id="model-row">
+    <label for="model">Model</label>
+    <input id="model" type="text" placeholder="optional, if the server requires one">
+  </div>
   <label for="token">Bearer token</label>
   <input id="token" type="password" autocomplete="off">
   <label for="passage">Passage</label>

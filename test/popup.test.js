@@ -2,9 +2,18 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("fs");
 const http = require("http");
+const path = require("path");
 const { JSDOM } = require("jsdom");
-const { buildScoreRequest, formatResult, bindPopup } = require("../src/popup.js");
+const {
+  buildScoreRequest,
+  formatResult,
+  bindPopup,
+  readSettings,
+  LLM_HELP,
+  SCORER_HELP,
+} = require("../src/popup.js");
 const { handleScoreText } = require("../src/background.js");
 
 const PASSAGE = "The council met on Tuesday.";
@@ -29,6 +38,29 @@ test("an empty model is left off the chat request", () => {
 test("a missing token adds no authorization header", () => {
   const request = buildScoreRequest("http://127.0.0.1:9/score", "", PASSAGE);
   assert.equal(Object.hasOwn(request.headers, "authorization"), false);
+});
+
+test("custom scorer sends text and keeps the token in the header", () => {
+  const request = buildScoreRequest("http://127.0.0.1:9/score", "secret-token", PASSAGE, "local", "scorer");
+  const body = JSON.parse(request.body);
+  assert.deepEqual(body, { text: PASSAGE });
+  assert.equal(Object.hasOwn(body, "messages"), false);
+  assert.equal(Object.hasOwn(body, "model"), false);
+  assert.equal(request.headers.authorization, "Bearer secret-token");
+  assert.equal(request.body.includes("secret-token"), false);
+});
+
+test("a saved endpoint from the previous build loads into Your LLM", () => {
+  const settings = readSettings({
+    endpoint: "http://127.0.0.1:8080/v1/chat/completions",
+    token: "old-token",
+    model: "local",
+  });
+  assert.equal(settings.mode, "llm");
+  assert.equal(settings.llmEndpoint, "http://127.0.0.1:8080/v1/chat/completions");
+  assert.equal(settings.llmModel, "local");
+  assert.equal(settings.llmToken, "old-token");
+  assert.equal(settings.scorerEndpoint, "");
 });
 
 test("formatResult never prints a failed call as score 0", () => {
@@ -88,7 +120,7 @@ test("popup click shows the mock score and then unavailable", async () => {
   document.getElementById("score-passage").click();
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(document.getElementById("result").textContent, "score 0.91");
-  assert.equal(stored.token, "secret-token");
+  assert.equal(stored.llmToken, "secret-token");
   assert.equal(JSON.stringify(document.body.innerHTML).includes("secret-token"), false);
 
   mode = "fail";
@@ -100,31 +132,176 @@ test("popup click shows the mock score and then unavailable", async () => {
   server.close();
 });
 
-test("worker p95 against a local mock stays under 50 ms", async () => {
-  const server = await listen((req, res) => {
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end('{"ai":0.91}');
-  });
-  const port = server.address().port;
-  const chromeApi = {
+function popupDom() {
+  const html = fs.readFileSync(path.join(__dirname, "..", "src", "popup.html"), "utf8");
+  return new JSDOM(html);
+}
+
+function memoryChrome(stored) {
+  return {
     storage: {
       local: {
-        get(_keys, callback) {
-          callback({ endpoint: "http://127.0.0.1:" + port + "/score", token: "secret-token" });
+        get(_keys, callback) { callback({ ...stored }); },
+        set(values, callback) {
+          Object.assign(stored, values);
+          if (callback) callback();
         },
       },
     },
   };
-  await handleScoreText(PASSAGE, chromeApi, fetch);
+}
+
+function chooseMode(document, window, mode) {
+  const radio = document.querySelector('input[name="mode"][value="' + mode + '"]');
+  radio.checked = true;
+  radio.dispatchEvent(new window.Event("change", { bubbles: true }));
+}
+
+test("switching modes keeps both URLs", () => {
+  const stored = {};
+  const dom = popupDom();
+  const document = dom.window.document;
+  bindPopup(document, memoryChrome(stored));
+  document.getElementById("endpoint").value = "http://llm.example/v1/chat/completions";
+  document.getElementById("model").value = "local-model";
+  document.getElementById("token").value = "llm-token";
+  assert.equal(document.getElementById("mode-help").textContent, LLM_HELP);
+
+  chooseMode(document, dom.window, "scorer");
+  assert.equal(document.getElementById("model-row").hidden, true);
+  assert.equal(document.getElementById("mode-help").textContent, SCORER_HELP);
+  document.getElementById("endpoint").value = "http://scorer.example/score";
+  document.getElementById("token").value = "scorer-token";
+
+  chooseMode(document, dom.window, "llm");
+  assert.equal(document.getElementById("endpoint").value, "http://llm.example/v1/chat/completions");
+  assert.equal(document.getElementById("model").value, "local-model");
+  assert.equal(document.getElementById("token").value, "llm-token");
+  assert.equal(document.getElementById("model-row").hidden, false);
+
+  chooseMode(document, dom.window, "scorer");
+  assert.equal(document.getElementById("endpoint").value, "http://scorer.example/score");
+  assert.equal(document.getElementById("token").value, "scorer-token");
+  assert.equal(stored.llmEndpoint, "http://llm.example/v1/chat/completions");
+  assert.equal(stored.llmModel, "local-model");
+  assert.equal(stored.scorerEndpoint, "http://scorer.example/score");
+  assert.equal(stored.scorerToken, "scorer-token");
+});
+
+test("popup scores both modes and keeps the chat URL", async () => {
+  let chatStatus = 200;
+  const chat = await listen((req, res) => {
+    let raw = "";
+    req.on("data", (chunk) => { raw += chunk; });
+    req.on("end", () => {
+      const body = JSON.parse(raw || "{}");
+      const chatBody = Array.isArray(body.messages)
+        && body.messages[1].content === PASSAGE
+        && !Object.hasOwn(body, "text");
+      if (chatStatus !== 200 || !chatBody) {
+        res.writeHead(500);
+        res.end("");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end('{"ai":0.91}');
+    });
+  });
+  const scorer = await listen((req, res) => {
+    let raw = "";
+    req.on("data", (chunk) => { raw += chunk; });
+    req.on("end", () => {
+      const body = JSON.parse(raw || "{}");
+      const textBody = body.text === PASSAGE && !Object.hasOwn(body, "messages");
+      if (req.headers.authorization !== "Bearer secret-token" || !textBody) {
+        res.writeHead(500);
+        res.end("");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end('{"ai":0.91}');
+    });
+  });
+  const stored = {};
+  const chromeApi = memoryChrome(stored);
+  let inflight = Promise.resolve();
+  chromeApi.runtime = {
+    sendMessage(message, callback) {
+      inflight = handleScoreText(message.text, chromeApi, fetch).then((payload) => {
+        callback(payload.result);
+        return payload.result;
+      });
+    },
+  };
+  const dom = popupDom();
+  const document = dom.window.document;
+  bindPopup(document, chromeApi);
+  document.getElementById("endpoint").value = "http://127.0.0.1:" + chat.address().port + "/v1/chat/completions";
+  document.getElementById("model").value = "local-model";
+  document.getElementById("token").value = "secret-token";
+  document.getElementById("passage").value = PASSAGE;
+  const result = document.getElementById("result");
+
+  document.getElementById("score-passage").click();
+  await inflight;
+  assert.equal(result.textContent, "score 0.91");
+
+  chooseMode(document, dom.window, "scorer");
+  document.getElementById("endpoint").value = "http://127.0.0.1:" + scorer.address().port + "/score";
+  document.getElementById("token").value = "secret-token";
+  document.getElementById("score-passage").click();
+  await inflight;
+  assert.equal(result.textContent, "score 0.91");
+
+  chooseMode(document, dom.window, "llm");
+  assert.equal(
+    document.getElementById("endpoint").value,
+    "http://127.0.0.1:" + chat.address().port + "/v1/chat/completions"
+  );
+  assert.equal(document.getElementById("model").value, "local-model");
+  assert.equal(JSON.stringify(document.body.innerHTML).includes("secret-token"), false);
+
+  chatStatus = 500;
+  document.getElementById("score-passage").click();
+  await inflight;
+  assert.equal(result.textContent, "unavailable");
+  assert.equal(result.textContent.includes("0"), false);
+
+  chat.close();
+  scorer.close();
+});
+
+async function workerP95(stored) {
+  await handleScoreText(PASSAGE, memoryChrome(stored), fetch);
   const samples = [];
   for (let i = 0; i < 20; i++) {
-    const payload = await handleScoreText(PASSAGE, chromeApi, fetch);
+    const payload = await handleScoreText(PASSAGE, memoryChrome(stored), fetch);
     samples.push(payload.elapsedMs);
     assert.equal(payload.result.kind, "score");
     assert.equal(payload.result.ai, 0.91);
   }
   samples.sort((a, b) => a - b);
-  const p95 = samples[Math.floor(samples.length * 0.95)];
-  assert.ok(p95 < 50, "worker p95 " + p95.toFixed(3) + " ms");
+  return samples[Math.floor(samples.length * 0.95)];
+}
+
+test("worker p95 against a local mock stays under 50 ms in each mode", async () => {
+  const server = await listen((req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end('{"ai":0.91}');
+  });
+  const endpoint = "http://127.0.0.1:" + server.address().port + "/score";
+  const llmP95 = await workerP95({
+    mode: "llm",
+    llmEndpoint: endpoint,
+    llmToken: "secret-token",
+    llmModel: "",
+  });
+  const scorerP95 = await workerP95({
+    mode: "scorer",
+    scorerEndpoint: endpoint,
+    scorerToken: "secret-token",
+  });
+  assert.ok(llmP95 < 50, "Your LLM worker p95 " + llmP95.toFixed(3) + " ms");
+  assert.ok(scorerP95 < 50, "Custom Scorer worker p95 " + scorerP95.toFixed(3) + " ms");
   server.close();
 });
