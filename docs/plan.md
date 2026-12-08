@@ -96,9 +96,13 @@ Headless Chrome did not expose the loaded extension, so the toolbar click on a r
 
 ## Follow-on
 
-The four slices above are landed. The extension currently always sends a chat-completions body. This follow-on has one step. It does not build a scorer.
+The four slices above are landed. The extension currently always sends a chat-completions body. This follow-on has three steps.
 
 1. `pr-modes`
+2. `pr-bands`
+3. `pr-scorer`
+
+`pr-modes` and `pr-scorer` branch from trunk. They do not depend on each other. `pr-bands` branches from `pr-modes`. A scan through the extension uses the hosted scorer only after `pr-modes` and `pr-bands` are loaded. `pr-scorer` can be called with curl before either one lands.
 
 ## pr-modes
 
@@ -116,3 +120,34 @@ The four slices above are landed. The extension currently always sends a chat-co
 - [ ] Live. Load the unpacked extension. Your LLM pointed at a chat mock shows `score` 0.91 for "The council met on Tuesday." Switch to Custom Scorer, point it at a mock that reads `text`, and press again. Pass means `score` 0.91. Switch back to Your LLM. Pass means the chat URL and model are still there. Set either mock to HTTP 500. Pass means the popup shows `unavailable` and does not show 0.
 - [ ] Perf. Same probe as `pr-connect`: 20 calls after one warmup against a local mock, in each mode. Fail if either worker p95 is above 50 ms.
 - [ ] Operator review before merge. The mode choice is an interaction.
+
+## pr-bands
+
+- [ ] Depends on `pr-modes`. Branch from `pr-modes`.
+- [ ] Files it may touch are `src/score.js`, `src/marks.js`, `src/overlay.css`, `src/popup.js` for the result line only, `test/score.test.js`, and `test/marks.test.js`. It must not change the POST body and it must not add the scorer server.
+- [ ] The one change is how a number and a short passage are shown. Under `0.4` the mark is green. From `0.4` up to `0.7` the mark is yellow. At `0.7` and above the mark is red. A `200` body `{"reason": "not enough to score"}` with no `ai` is its own result, and the mark and the popup print those words in grey. A failed call still prints `unavailable` in grey.
+- [ ] The result you see on a fixture page is a green mark, a yellow mark, a red mark, a grey "not enough to score" mark, and a grey unavailable mark, each on its own passage.
+
+### Verification
+
+- [ ] Unit. `node --test` passes. `{"ai": 0.39}` is green, `{"ai": 0.4}` and `{"ai": 0.69}` are yellow, and `{"ai": 0.7}` is red. `{"reason": "not enough to score"}` prints that phrase and has no `ai`. HTTP 500 still prints `unavailable` and does not print 0.
+- [ ] Live. Load the unpacked extension against a local mock that returns those five bodies across five passages. Pass means the marks use those colors and those words, and the popup prints "not enough to score" for that body.
+- [ ] Operator review before merge. The marks change the page.
+
+## pr-scorer
+
+- [ ] Depends on nothing. Branch from trunk. The extension slices are not required to land this service.
+- [ ] Files it may touch are a new `scorer/` Python app, its tests, and a README section that states the URL contract. It must not change the extension.
+- [ ] The one change is a hosted scoring service. It loads one GGUF in-process and scores the passage with the Fast-DetectGPT one-pass curvature, using that model to sample and to score. It does not call a chat-completions URL.
+- [ ] `POST /score` with `{"text": "<passage>"}` and `Authorization: Bearer <token>`. The token is the single shared secret from the environment. A missing or wrong token is HTTP 401. `MODEL_PATH` and the token are environment settings. The process listens on port `8787`. HTTPS terminates in front of it.
+- [ ] A passage under about 100 tokens answers `200` with `{"reason": "not enough to score"}` and no `ai`. A passage it can score answers `200` with `{"ai": <number from 0 through 1>, "raw": <curvature>}`. The detector's own cut maps to `0.5`. A body over 64 KiB, or a passage longer than the loaded context, is refused.
+- [ ] One forward pass runs at a time. A request that would wait behind more than 8 others is HTTP 429. The passage text is not written to logs.
+- [ ] OpenTelemetry exports over OTLP. `OTEL_SERVICE_NAME` is `ai-lens-scorer`. `OTEL_EXPORTER_OTLP_ENDPOINT` selects the collector. The process still starts when that endpoint is unset. Each `POST /score` is a span with a child span around the forward pass. Span attributes are the token count, the result (`score`, `not enough to score`, unauthorized, or error), the `ai` value, the raw curvature, and the model file name. Metrics are the request count, the end-to-end latency, the forward-pass latency, and the spread of scores. The passage text and the bearer token stay out of spans, metrics, and logs.
+
+### Verification
+
+- [ ] Unit. The Python tests pass with a stubbed forward pass. A short passage returns the reason and no `ai`. A scored passage returns `ai` on 0 through 1 and a `raw` number, and the stubbed cut lands on `0.5`. A missing token is 401. A wrong token is 401. A body over 64 KiB is refused. A ninth request waiting on one in-flight pass is 429.
+- [ ] Unit, telemetry. With the collector unset, the app starts and scores. With an OTLP listener, one score produces the parent span and the forward-pass span, and the attributes above are present. The exported payload contains no passage text and no bearer token.
+- [ ] Live. On the VM, point `MODEL_PATH` at the GGUF, set the shared token, and curl a short passage and a passage of a few hundred tokens. Pass means the short one returns the reason, and the long one returns `ai` and `raw`. Repeat with the wrong token. Pass means 401.
+- [ ] Perf. Against the stubbed model, 20 calls after one warmup stay under a p95 of 50 ms. A real GGUF is timed on the VM and recorded. It is not a fail line. The forward pass depends on that file and that machine.
+- [ ] Operator review before merge. The service holds the model and the shared token.
