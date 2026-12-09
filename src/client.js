@@ -25,19 +25,23 @@
     const usedFetch = fetchImpl || fetch;
     const { interpret, buildScoreRequest } = parts();
     if (!endpoint) return { kind: "unavailable", reason: "no endpoint" };
-    const request = buildScoreRequest(endpoint, token, text, model, mode);
-    const response = await usedFetch(request.url, {
-      method: request.method,
-      headers: request.headers,
-      body: request.body,
-    });
-    const body = await response.text();
-    return interpret(response.status, body);
+    try {
+      const request = buildScoreRequest(endpoint, token, text, model, mode);
+      const response = await usedFetch(request.url, {
+        method: request.method,
+        headers: request.headers,
+        body: request.body,
+      });
+      const body = await response.text();
+      return interpret(response.status, body);
+    } catch (error) {
+      return { kind: "unavailable" };
+    }
   }
 
   async function scoreTexts(endpoint, token, texts, fetchImpl, model, mode) {
     const results = [];
-    for (const text of texts) {
+    for (const text of Array.isArray(texts) ? texts : []) {
       results.push(await scoreText(endpoint, token, text, fetchImpl, model, mode));
     }
     return results;
