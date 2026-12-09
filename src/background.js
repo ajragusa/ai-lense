@@ -37,7 +37,7 @@ if (typeof importScripts === "function") {
     }
     if (chromeApi.action.setTitle) {
       chromeApi.action.setTitle({
-        title: view.text ? "AI Lens " + view.text : "AI Lens",
+        title: view.label ? "AI Lens " + view.label : "AI Lens",
         tabId: tabId,
       });
     }

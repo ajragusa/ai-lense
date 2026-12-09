@@ -11,6 +11,19 @@
     .check { display: flex; gap: 6px; align-items: center; margin-top: 12px; }
     .check input { width: auto; }
     #result { margin-top: 12px; font-weight: 600; }
+    #result.waiting::before {
+      content: "";
+      display: inline-block;
+      width: 12px;
+      height: 12px;
+      margin-right: 6px;
+      border: 2px solid #d0d0d0;
+      border-top-color: #1a1a1a;
+      border-radius: 50%;
+      vertical-align: -1px;
+      animation: ai-lens-spin 0.8s linear infinite;
+    }
+    @keyframes ai-lens-spin { to { transform: rotate(360deg); } }
     fieldset { border: 0; margin: 0; padding: 0; }
     .mode { display: flex; gap: 12px; }
     .mode label { display: inline-flex; gap: 4px; margin: 0; align-items: center; }
