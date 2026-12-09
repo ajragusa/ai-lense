@@ -9,6 +9,7 @@
   const scores = new Map();
   let stopWatch = null;
   let armed = false;
+  let extensionOn = true;
   let running = false;
   let queued = false;
   let queuedForce = false;
@@ -131,6 +132,7 @@
   }
 
   function kick(force) {
+    if (!extensionOn) return;
     if (running) {
       queued = true;
       if (force) queuedForce = true;
@@ -158,6 +160,10 @@
     } catch (error) {}
     const texts = batch.map((passage) => passage.text);
     const apply = (results) => {
+      if (!extensionOn) {
+        finishQueue();
+        return;
+      }
       const rows = Array.isArray(results) ? results : unavailable(batch);
       try {
         if (force || armed) {
@@ -205,6 +211,10 @@
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message) return;
     if (message.type === "scan") {
+      if (!extensionOn) {
+        sendResponse({ passages: 0, reason: "AI Lens is off" });
+        return;
+      }
       let passages = [];
       try {
         passages = collectPassages();
@@ -218,6 +228,10 @@
         return;
       }
       const finish = (results) => {
+        if (!extensionOn) {
+          try { sendResponse({ passages: 0, reason: "AI Lens is off" }); } catch (error) {}
+          return;
+        }
         const rows = Array.isArray(results) ? results : unavailable(passages);
         let response = { passages: passages.length };
         try {
@@ -241,7 +255,8 @@
       return true;
     }
     if (message.type === "auto-scan") {
-      if (message.enabled) arm();
+      if (Object.hasOwn(message, "extension")) extensionOn = message.extension !== false;
+      if (message.enabled && extensionOn) arm();
       else disarm();
     }
   });
@@ -254,7 +269,8 @@
   }
   if (pendingState && typeof pendingState.then === "function") {
     pendingState.then((state) => {
-      if (state && state.enabled) arm();
+      if (state && state.extension === false) extensionOn = false;
+      if (extensionOn && state && state.enabled) arm();
     }, () => {});
   }
 })();

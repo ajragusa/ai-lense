@@ -7,8 +7,18 @@
   } else {
     root.AILens = Object.assign(root.AILens || {}, api);
   }
-  if (typeof document !== "undefined" && document.getElementById("score-passage")) {
-    api.bindPopup(document, chrome);
+  if (typeof document !== "undefined" && document.getElementById("endpoint")) {
+    const browser = typeof chrome !== "undefined" && chrome.storage && chrome.storage.local
+      ? chrome
+      : {
+          storage: {
+            local: {
+              get(_keys, callback) { callback({}); },
+              set(_values, callback) { if (typeof callback === "function") callback(); },
+            },
+          },
+        };
+    api.bindPopup(document, browser);
   }
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   const LLM = "llm";
@@ -24,6 +34,7 @@
     "scorerEndpoint",
     "scorerToken",
     "autoScan",
+    "enabled",
   ];
 
   function chatPayload(text, model) {
@@ -100,10 +111,12 @@
   function readSettings(stored) {
     const data = stored || {};
     const autoScan = data.autoScan !== false;
+    const enabled = data.enabled !== false;
     if (data.mode === LLM || data.mode === SCORER) {
       return {
         mode: data.mode,
         autoScan: autoScan,
+        enabled: enabled,
         llmEndpoint: data.llmEndpoint || "",
         llmModel: data.llmModel || "",
         llmToken: data.llmToken || "",
@@ -114,6 +127,7 @@
     return {
       mode: LLM,
       autoScan: autoScan,
+      enabled: enabled,
       llmEndpoint: data.endpoint || "",
       llmModel: data.model || "",
       llmToken: data.token || "",
@@ -124,6 +138,7 @@
 
   function autoEnabled(stored) {
     const data = stored || {};
+    if (data.enabled === false) return false;
     if (data.autoScan === false) return false;
     const endpoint = activeFields(readSettings(data)).endpoint;
     return Boolean(String(endpoint || "").trim());
@@ -155,11 +170,12 @@
       scorerEndpoint: settings.scorerEndpoint,
       scorerToken: settings.scorerToken,
       autoScan: settings.autoScan !== false,
+      enabled: settings.enabled !== false,
     };
   }
 
   const LLM_HELP =
-    'A page goes out as one chat prompt. The reply is {"scores":[...]}, one number per passage. A single passage still reads {"ai": ...}. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL.';
+    'A page goes out as one chat prompt. The reply is {"scores":[...]}, one number per passage. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL.';
   const SCORER_HELP =
     "You run a program that receives the passage and returns the number. Use this when the score comes from token probabilities or a classifier, which a chat call does not return.";
   const CONTENT_FILES = ["src/extract.js", "src/marks.js", "src/content.js"];
@@ -205,8 +221,9 @@
     try {
       if (chromeApi.scripting) await ensureContent(chromeApi, tab.id);
       const response = await sendScan(chromeApi, tab.id);
-      if (!response || response.passages === 0) return { kind: "reason", reason: "no passages" };
+      if (!response) return { kind: "reason", reason: "no passages" };
       if (response.reason) return { kind: "reason", reason: response.reason };
+      if (response.passages === 0) return { kind: "reason", reason: "no passages" };
       if (response.percent != null) return { kind: "reason", reason: scoreLabel(response.percent) };
       return null;
     } catch (error) {
@@ -218,21 +235,41 @@
     const endpointInput = document.getElementById("endpoint");
     const tokenInput = document.getElementById("token");
     const modelInput = document.getElementById("model");
-    const passageInput = document.getElementById("passage");
     const resultNode = document.getElementById("result");
     const modelRow = document.getElementById("model-row");
     const helpNode = document.getElementById("mode-help");
     const autoBox = document.getElementById("auto-scan");
+    const enabledBox = document.getElementById("enabled");
+    const switchLabel = document.getElementById("switch-label");
+    const tagline = document.getElementById("tagline");
+    const offNote = document.getElementById("off-note");
+    const panel = document.getElementById("panel");
+    const about = document.getElementById("about");
+    const aboutOpen = document.getElementById("about-open");
+    const pageButton = document.getElementById("score-page");
     let settings = readSettings({});
+
+    function showAbout(open) {
+      if (panel) panel.hidden = open;
+      if (about) about.hidden = !open;
+      if (aboutOpen) aboutOpen.hidden = open;
+    }
 
     function paint() {
       const active = activeFields(settings);
-      endpointInput.value = active.endpoint;
-      tokenInput.value = active.token;
+      const on = settings.enabled !== false;
+      if (endpointInput) endpointInput.value = active.endpoint;
+      if (tokenInput) tokenInput.value = active.token;
       if (modelInput) modelInput.value = active.model;
       if (modelRow) modelRow.hidden = settings.mode === SCORER;
       if (helpNode) helpNode.textContent = settings.mode === SCORER ? SCORER_HELP : LLM_HELP;
       if (autoBox) autoBox.checked = settings.autoScan !== false;
+      if (enabledBox) enabledBox.checked = on;
+      if (switchLabel) switchLabel.textContent = on ? "On" : "Off";
+      if (tagline) tagline.textContent = on ? "Scores this page" : "Off. Pages are left alone.";
+      if (offNote) offNote.hidden = on;
+      if (pageButton) pageButton.disabled = !on;
+      document.body.classList.toggle("is-off", !on);
       document.querySelectorAll('input[name="mode"]').forEach((radio) => {
         radio.checked = radio.value === settings.mode;
       });
@@ -277,20 +314,23 @@
       });
     }
 
-    document.getElementById("score-passage").addEventListener("click", () => {
-      const text = passageInput.value;
-      persist(() => {
-        chromeApi.runtime.sendMessage({ type: "score-text", text: text }, (result) => {
-          showResult(resultNode, result);
-        });
+    if (enabledBox) {
+      enabledBox.addEventListener("change", () => {
+        capture();
+        settings.enabled = enabledBox.checked;
+        paint();
+        chromeApi.storage.local.set(toStored(settings));
       });
-    });
+    }
 
-    const pageButton = document.getElementById("score-page");
+    if (aboutOpen) aboutOpen.addEventListener("click", () => showAbout(true));
+    const aboutBack = document.getElementById("about-back");
+    if (aboutBack) aboutBack.addEventListener("click", () => showAbout(false));
+
     if (pageButton && chromeApi.tabs) {
       let scanInFlight = false;
       pageButton.addEventListener("click", () => {
-        if (scanInFlight) return;
+        if (scanInFlight || settings.enabled === false) return;
         scanInFlight = true;
         resultNode.classList.add("waiting");
         resultNode.textContent = "Scoring";
