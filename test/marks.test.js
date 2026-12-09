@@ -94,6 +94,32 @@ test("timeline marks a tweet in its score band and not the outside paragraph", (
   assert.equal(article.contains(overlay), false);
 });
 
+test("chips stay on one line and do not cover the chip above", () => {
+  const dom = new JSDOM("<!doctype html><body><article><p></p><p></p><p></p></article></body>");
+  const document = dom.window.document;
+  const nodes = [...document.querySelectorAll("p")];
+  nodes.forEach((node, index) => {
+    node.getBoundingClientRect = () => ({ top: 100 + index * 8, right: 640, bottom: 120, left: 80, width: 560, height: 20 });
+  });
+  const passages = nodes.map((node, index) => ({ id: "p" + index, text: "passage " + index, node }));
+  const overlay = paintLikely(document, passages, [
+    { kind: "score", ai: 0.22 },
+    { kind: "score", ai: 0.6 },
+    { kind: "score", ai: 0.88 },
+  ]);
+  const tops = [...overlay.children].map((chip) => parseFloat(chip.style.top));
+  assert.equal(overlay.children[0].textContent, "78% Human");
+  assert.equal(overlay.children[1].textContent, "AI Assisted");
+  assert.equal(overlay.children[2].textContent, "88% AI");
+  assert.ok(tops[1] >= tops[0] + 30);
+  assert.ok(tops[2] >= tops[1] + 30);
+  const css = fs.readFileSync(path.join(__dirname, "..", "src", "overlay.css"), "utf8");
+  assert.match(css, /white-space:\s*nowrap/);
+  assert.match(css, /width:\s*max-content/);
+  assert.match(css, /\.ai-lens-mark\.green::before[\s\S]*border-radius:\s*50%/);
+  assert.match(css, /\.ai-lens-mark\.yellow::before[\s\S]*rotate\(45deg\)/);
+});
+
 test("every numeric score is chipped and highlighted in its band", () => {
   const dom = new JSDOM("<!doctype html><body><article><p></p><p></p><p></p><p></p><p></p><p></p></article></body>");
   const document = dom.window.document;

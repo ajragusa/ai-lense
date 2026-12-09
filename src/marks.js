@@ -141,7 +141,7 @@
       const rect = passage.node.getBoundingClientRect();
       const view = document.defaultView;
       const top = rect.top + (view ? view.scrollY : 0);
-      const left = rect.right + (view ? view.scrollX : 0) + 8;
+      const left = rect.right + (view ? view.scrollX : 0) + 14;
       mark.style.top = top + "px";
       mark.style.left = left + "px";
     }
@@ -184,7 +184,22 @@
         registry.ranges.set(node, { range: range, name: name });
       }
     });
+    separateChips(overlay);
     return removeOverlayIfEmpty(document);
+  }
+
+  function separateChips(overlay) {
+    if (!overlay) return;
+    const chips = [...overlay.children].filter((node) => node.classList.contains("ai-lens-mark"));
+    chips.sort((a, b) => (parseFloat(a.style.top) || 0) - (parseFloat(b.style.top) || 0));
+    const gap = 30;
+    let floor = -Infinity;
+    for (const chip of chips) {
+      let top = parseFloat(chip.style.top) || 0;
+      if (top < floor) top = floor;
+      chip.style.top = top + "px";
+      floor = top + gap;
+    }
   }
 
   function paintBadge(document, share) {
