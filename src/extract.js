@@ -8,20 +8,33 @@
     root.AILens = Object.assign(root.AILens || {}, api);
   }
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
-  const SKIP = "nav, header, footer, aside, pre, code, script, style, noscript, .reflist, .refbegin, .navbox, .vertical-navbox, #toc, .mw-editsection, table";
+  const SKIP = "nav, header, footer, aside, pre, code, script, style, noscript, button, textarea, input, select, [contenteditable='true'], .reflist, .refbegin, .navbox, .vertical-navbox, #toc, .mw-editsection, table, [role='navigation'], [role='banner'], [role='contentinfo'], [role='button']";
+  const BLOCK = "p, blockquote, li, div";
 
   function clean(node) {
-    return node.textContent.replace(/\s+/g, " ").trim();
+    const clone = node.cloneNode(true);
+    for (const skipped of clone.querySelectorAll(SKIP)) skipped.remove();
+    return clone.textContent.replace(/\s+/g, " ").trim();
   }
 
   function blocks(container) {
     const passages = [];
-    for (const node of container.querySelectorAll("p, blockquote")) {
-      if (node.closest(SKIP)) continue;
+    function visit(node) {
+      if (!node || node.nodeType !== 1) return false;
+      if (node.id === "ai-lens-overlay" || node.id === "ai-lens-badge") return false;
+      if (node.matches(SKIP)) return false;
+      let childHit = false;
+      for (const child of node.children) {
+        if (visit(child)) childHit = true;
+      }
+      if (childHit) return true;
+      if (!node.matches(BLOCK)) return false;
       const text = clean(node);
-      if (text.length < 40) continue;
+      if (text.length < 40) return false;
       passages.push({ id: "block-" + passages.length, text: text, node: node });
+      return true;
     }
+    visit(container);
     return passages;
   }
 
@@ -37,11 +50,6 @@
       return passages;
     }
 
-    const container = document.querySelector("article") || document.querySelector("main");
-    if (container) {
-      const inside = blocks(container);
-      if (inside.length > 0) return inside;
-    }
     if (!document.body) return [];
     return blocks(document.body);
   }

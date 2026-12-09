@@ -156,8 +156,8 @@ The four slices above are landed. The extension currently always sends a chat-co
 
 A saved URL scans each visible http(s) page on load and when new passages appear. The same passage text is not sent twice. A hidden tab waits until it is visible.
 
-Only a score of 0.7 or above is highlighted, with the red side chip. The highlight is a CSS highlight range and does not insert a node into the article or the timeline. Green, yellow, grey, and unavailable stay unmarked.
+Each numeric score is highlighted in its band, with a side chip. Green is under 0.4, yellow is from 0.4 up to 0.7, and red is 0.7 and above. The highlight is a CSS highlight range and does not insert a node into the article or the timeline. A passage with no score stays unmarked.
 
 **Scan pages automatically** is on unless `autoScan` is false. **Score this page** still scores the current tab once. The content script does not read storage, the token, or HTTP bodies. The worker answers `auto-scan-state` and messages open tabs when the setting or endpoint changes.
 
-The corner badge and the extension icon show the share of scored characters at 0.7 or above. Passages without a score stay out of that share. Under 40% the badge is green, from 40% up to 70% it is yellow, and at 70% it is red.
+The corner badge and the extension icon show the length-weighted average of the scores. Passages without a score stay out of that average. Under 40% the badge is green, from 40% up to 70% it is yellow, and at 70% it is red.

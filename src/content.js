@@ -220,11 +220,15 @@
         try {
           paint(passages, rows);
           response = describe(passages, rows);
-          publish();
         } catch (error) {
           response = { passages: passages.length };
         }
-        sendResponse(response);
+        try {
+          sendResponse(response);
+        } catch (error) {}
+        try {
+          publish();
+        } catch (error) {}
       };
       remember(passages);
       askScores(texts).then(finish);
