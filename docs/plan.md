@@ -159,3 +159,5 @@ A saved URL scans each visible http(s) page on load and when new passages appear
 Only a score of 0.7 or above is highlighted, with the red side chip. The highlight is a CSS highlight range and does not insert a node into the article or the timeline. Green, yellow, grey, and unavailable stay unmarked.
 
 **Scan pages automatically** is on unless `autoScan` is false. **Score this page** still scores the current tab once. The content script does not read storage, the token, or HTTP bodies. The worker answers `auto-scan-state` and messages open tabs when the setting or endpoint changes.
+
+The corner badge and the extension icon show the share of scored characters at 0.7 or above. Passages without a score stay out of that share. Under 40% the badge is green, from 40% up to 70% it is yellow, and at 70% it is red.

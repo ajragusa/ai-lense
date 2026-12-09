@@ -37,3 +37,30 @@
   background-color: #f3d2cf;
   color: #6d1f1a;
 }
+
+#ai-lens-badge {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  z-index: 2147483647;
+  pointer-events: none;
+  font: 600 13px/1.2 system-ui, sans-serif;
+  padding: 6px 10px;
+  border-radius: 999px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+}
+
+#ai-lens-badge.green {
+  background: #d9ead3;
+  color: #1e4d28;
+}
+
+#ai-lens-badge.yellow {
+  background: #fff2cc;
+  color: #7a5b00;
+}
+
+#ai-lens-badge.red {
+  background: #f3d2cf;
+  color: #6d1f1a;
+}

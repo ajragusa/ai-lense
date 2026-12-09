@@ -9,8 +9,11 @@ const { JSDOM } = require("jsdom");
 const { collect } = require("../src/extract.js");
 const {
   isLikely,
+  pageShare,
+  badgeView,
   freshPassages,
   paintLikely,
+  paintBadge,
   clearMarks,
   pruneMarks,
   watchPassages,
@@ -145,6 +148,47 @@ test("five local bodies highlight only the likely passage", () => {
   assert.match(css, /\.ai-lens-mark\.grey[\s\S]*#eeeeee/);
   assert.match(css, /::highlight\(ai-lens-ai\)[\s\S]*#f3d2cf/);
   assert.equal(document.querySelector("article").contains(overlay), false);
+});
+
+test("the page badge is the share of scored text at 0.7 or above", () => {
+  const human = "a".repeat(30);
+  const machine = "b".repeat(70);
+  const share = pageShare(
+    [{ text: human }, { text: machine }, { text: "cccc" }],
+    [
+      { kind: "score", ai: 0.2 },
+      { kind: "score", ai: 0.7 },
+      { kind: "unavailable", reason: "http 500" },
+    ]
+  );
+  assert.equal(share.percent, 70);
+  assert.equal(share.likelyCount, 1);
+  assert.equal(share.scoredCount, 2);
+  assert.equal(pageShare([{ text: "hello" }], [{ kind: "reason", reason: "not enough to score" }]).percent, null);
+  assert.equal(badgeView(null).text, "");
+  assert.equal(badgeView(0).text, "0%");
+  assert.equal(badgeView(0).color, "#1e7a3a");
+  assert.equal(badgeView(39).color, "#1e7a3a");
+  assert.equal(badgeView(40).color, "#8a6a00");
+  assert.equal(badgeView(70).text, "70%");
+  assert.equal(badgeView(70).color, "#8c2f2a");
+
+  const dom = new JSDOM("<!doctype html><body><article><p>Lead</p></article></body>");
+  const document = dom.window.document;
+  const badge = paintBadge(document, share);
+  const article = document.querySelector("article");
+  assert.equal(badge.textContent, "70% AI");
+  assert.equal(badge.classList.contains("red"), true);
+  assert.equal(badge.title, "1 of 2 scored passages");
+  assert.equal(badge.parentElement, document.body);
+  assert.equal(article.contains(badge), false);
+  const css = fs.readFileSync(path.join(__dirname, "..", "src", "overlay.css"), "utf8");
+  assert.match(css, /#ai-lens-badge[\s\S]*position:\s*fixed/);
+  paintBadge(document, { percent: 10, likelyCount: 0, scoredCount: 2 });
+  assert.equal(document.getElementById("ai-lens-badge").classList.contains("green"), true);
+  assert.equal(document.getElementById("ai-lens-badge").textContent, "10% AI");
+  clearMarks(document);
+  assert.equal(document.getElementById("ai-lens-badge"), null);
 });
 
 test("content script does not read the token or interpret HTTP", () => {

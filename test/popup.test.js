@@ -94,6 +94,28 @@ test("the automatic scan checkbox stores on and off", () => {
   assert.equal(stored.autoScan, false);
 });
 
+test("a page share sets the toolbar badge for that tab", () => {
+  let listener;
+  const badges = [];
+  const chromeApi = {
+    runtime: { onMessage: { addListener(fn) { listener = fn; } } },
+    action: {
+      setBadgeText(details) { badges.push({ kind: "text", ...details }); },
+      setBadgeBackgroundColor(details) { badges.push({ kind: "color", ...details }); },
+      setTitle(details) { badges.push({ kind: "title", ...details }); },
+    },
+  };
+  listenWorker(chromeApi, fetch);
+  listener({ type: "page-badge", percent: 67 }, { tab: { id: 4 } }, () => {});
+  assert.equal(badges[0].text, "67%");
+  assert.equal(badges[0].tabId, 4);
+  assert.equal(badges[1].color, "#8a6a00");
+  assert.equal(badges[2].title, "AI Lens 67%");
+  listener({ type: "page-badge", percent: null }, { tab: { id: 4 } }, () => {});
+  assert.equal(badges[3].text, "");
+  assert.equal(badges[5].title, "AI Lens");
+});
+
 test("the worker tells open pages when automatic scanning changes", async () => {
   const stored = { mode: "llm", llmEndpoint: "http://127.0.0.1:9/score" };
   const sent = [];
@@ -491,14 +513,15 @@ test("Score this page scans the active tab and shows a page it cannot score", as
 test("content script registers one scan listener", async () => {
   const listeners = [];
   const painted = [];
-  let outbound = null;
+  const messages = [];
+  const { pageShare } = require("../src/marks.js");
   const code = fs.readFileSync(path.join(__dirname, "..", "src", "content.js"), "utf8");
   const context = {
     chrome: {
       runtime: {
         onMessage: { addListener(fn) { listeners.push(fn); } },
         sendMessage(message) {
-          outbound = message;
+          messages.push(message);
           return Promise.resolve([{ kind: "score", ai: 0.2 }]);
         },
       },
@@ -507,6 +530,7 @@ test("content script registers one scan listener", async () => {
     AILens: {
       collect() { return [{ id: "block-0", text: "Hello from the article body.", node: {} }]; },
       paintMarks(_document, passages, results) { painted.push({ passages, results }); },
+      pageShare: pageShare,
     },
   };
   vm.createContext(context);
@@ -518,8 +542,10 @@ test("content script registers one scan listener", async () => {
   const keep = listeners[0]({ type: "scan" }, {}, (response) => { replied = response; });
   assert.equal(keep, true);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(outbound.type, "score-passages");
-  assert.equal(outbound.texts[0], "Hello from the article body.");
+  const scored = messages.find((message) => message.type === "score-passages");
+  const badge = messages.find((message) => message.type === "page-badge");
+  assert.equal(scored.texts[0], "Hello from the article body.");
+  assert.equal(badge.percent, 0);
   assert.equal(replied.passages, 1);
   assert.equal(painted[0].results[0].ai, 0.2);
 

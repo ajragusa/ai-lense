@@ -1,7 +1,7 @@
 "use strict";
 
 if (typeof importScripts === "function") {
-  importScripts("score.js", "popup.js", "client.js");
+  importScripts("score.js", "popup.js", "client.js", "marks.js");
 }
 
 (function (root, factory) {
@@ -21,6 +21,26 @@ if (typeof importScripts === "function") {
   function settingsApi() {
     if (typeof module === "object" && module.exports) return require("./popup.js");
     return globalThis.AILens;
+  }
+
+  function marksApi() {
+    if (typeof module === "object" && module.exports) return require("./marks.js");
+    return globalThis.AILens;
+  }
+
+  function showPageBadge(chromeApi, tabId, percent) {
+    if (tabId == null || !chromeApi.action || !chromeApi.action.setBadgeText) return;
+    const view = marksApi().badgeView(percent);
+    chromeApi.action.setBadgeText({ text: view.text, tabId: tabId });
+    if (chromeApi.action.setBadgeBackgroundColor) {
+      chromeApi.action.setBadgeBackgroundColor({ color: view.color, tabId: tabId });
+    }
+    if (chromeApi.action.setTitle) {
+      chromeApi.action.setTitle({
+        title: view.text ? "AI Lens " + view.text : "AI Lens",
+        tabId: tabId,
+      });
+    }
   }
 
   const STORED_KEYS = [
@@ -119,6 +139,10 @@ if (typeof importScripts === "function") {
       if (message.type === "auto-scan-state") {
         autoScanState(chromeApi).then((state) => sendResponse(state));
         return true;
+      }
+      if (message.type === "page-badge") {
+        const tabId = _sender && _sender.tab ? _sender.tab.id : undefined;
+        showPageBadge(chromeApi, tabId, message.percent);
       }
     });
     if (chromeApi.storage && chromeApi.storage.onChanged) {

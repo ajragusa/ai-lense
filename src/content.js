@@ -6,6 +6,7 @@
   lens.scanBound = true;
 
   const seen = new Map();
+  const scores = new Map();
   let stopWatch = null;
   let armed = false;
   let running = false;
@@ -26,6 +27,47 @@
     for (const passage of passages) {
       if (passage.node) seen.set(passage.node, passage.text);
     }
+  }
+
+  function rememberScores(passages, results) {
+    passages.forEach((passage, index) => {
+      if (!passage.node) return;
+      scores.set(passage.node, { text: passage.text, result: results[index] });
+    });
+  }
+
+  function currentShare() {
+    const passages = [];
+    const results = [];
+    for (const [node, row] of scores) {
+      if (node.isConnected === false) {
+        scores.delete(node);
+        continue;
+      }
+      passages.push({ text: row.text, node: node });
+      results.push(row.result);
+    }
+    if (typeof lens.pageShare !== "function") return { percent: null };
+    return lens.pageShare(passages, results);
+  }
+
+  function publish() {
+    let share = { percent: null };
+    try {
+      share = currentShare();
+    } catch (error) {
+      share = { percent: null };
+    }
+    try {
+      if (typeof lens.paintBadge === "function") lens.paintBadge(document, share);
+    } catch (error) {}
+    let pending = null;
+    try {
+      pending = chrome.runtime.sendMessage({ type: "page-badge", percent: share.percent });
+    } catch (error) {
+      pending = null;
+    }
+    if (pending && typeof pending.then === "function") pending.then(() => {}, () => {});
   }
 
   function collectPassages() {
@@ -58,14 +100,21 @@
     const batch = force || typeof lens.freshPassages !== "function"
       ? passages
       : lens.freshPassages(passages, seen);
-    if (batch.length === 0) return;
+    if (batch.length === 0) {
+      if (force || armed) publish();
+      return;
+    }
     running = true;
     remember(batch);
     const texts = batch.map((passage) => passage.text);
     const apply = (results) => {
       try {
-        if (force || armed) paint(batch, results);
+        if (force || armed) {
+          paint(batch, results);
+          rememberScores(batch, results);
+        }
       } finally {
+        if (force || armed) publish();
         finishQueue();
       }
     };
@@ -89,7 +138,9 @@
   function arm() {
     armed = true;
     seen.clear();
+    scores.clear();
     if (typeof lens.clearMarks === "function") lens.clearMarks(document);
+    publish();
     if (!stopWatch && typeof lens.watchPassages === "function") {
       stopWatch = lens.watchPassages(document, () => kick(false));
       document.addEventListener("visibilitychange", onVisible);
@@ -106,6 +157,8 @@
     document.removeEventListener("visibilitychange", onVisible);
     if (typeof lens.clearMarks === "function") lens.clearMarks(document);
     seen.clear();
+    scores.clear();
+    publish();
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -122,7 +175,11 @@
       const finish = (results) => {
         try {
           paint(passages, results);
+          rememberScores(passages, results);
         } finally {
+          try {
+            publish();
+          } catch (error) {}
           sendResponse({ passages: passages.length });
         }
       };
