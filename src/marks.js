@@ -15,10 +15,18 @@
     return Boolean(result && result.kind === "score" && result.ai >= 0.7);
   }
 
+  function scoreLabel(percent) {
+    const value = Math.max(0, Math.min(100, Math.round(Number(percent))));
+    if (value >= 70) return value + "% AI";
+    if (value > 50) return "AI Assisted";
+    return (100 - value) + "% Human";
+  }
+
   function scoreBand(ai) {
-    if (ai < 0.4) return "green";
-    if (ai < 0.7) return "yellow";
-    return "red";
+    const percent = Math.round(Number(ai) * 100);
+    if (percent >= 70) return "red";
+    if (percent > 50) return "yellow";
+    return "green";
   }
 
   function highlightName(band) {
@@ -52,19 +60,19 @@
 
   function badgeView(percent) {
     if (percent == null || !Number.isFinite(Number(percent))) {
-      return { text: "", color: "#1e7a3a" };
+      return { text: "", color: "#1e7a3a", label: "" };
     }
     const value = Math.max(0, Math.min(100, Math.round(Number(percent))));
-    let color = "#1e7a3a";
-    if (value >= 70) color = "#8c2f2a";
-    else if (value >= 40) color = "#8a6a00";
-    return { text: value + "%", color: color };
+    const label = scoreLabel(value);
+    if (value >= 70) return { text: value + "%", color: "#8c2f2a", label: label };
+    if (value > 50) return { text: "AI", color: "#8a6a00", label: label };
+    return { text: (100 - value) + "%", color: "#1e7a3a", label: label };
   }
 
   function shareBand(percent) {
-    if (percent < 40) return "green";
-    if (percent < 70) return "yellow";
-    return "red";
+    if (percent >= 70) return "red";
+    if (percent > 50) return "yellow";
+    return "green";
   }
 
   function freshPassages(passages, seen) {
@@ -128,7 +136,7 @@
     mark.className = "ai-lens-mark " + scoreBand(result.ai);
     mark.dataset.passageId = passage.id;
     mark.dataset.kind = "score";
-    mark.textContent = "AI " + result.ai;
+    mark.textContent = scoreLabel(Math.round(result.ai * 100));
     if (passage.node && passage.node.getBoundingClientRect) {
       const rect = passage.node.getBoundingClientRect();
       const view = document.defaultView;
@@ -189,9 +197,24 @@
     const badge = previous || document.createElement("div");
     badge.id = "ai-lens-badge";
     badge.className = "ai-lens-badge " + shareBand(share.percent);
-    badge.textContent = share.percent + "% AI";
+    badge.textContent = scoreLabel(share.percent);
     const scored = share.scoredCount || 0;
     badge.title = scored + " scored passage" + (scored === 1 ? "" : "s");
+    if (!badge.parentElement) document.body.appendChild(badge);
+    return badge;
+  }
+
+  function paintSpinner(document) {
+    if (!document || typeof document.getElementById !== "function" || !document.body) return null;
+    const previous = document.getElementById("ai-lens-badge");
+    const badge = previous || document.createElement("div");
+    badge.id = "ai-lens-badge";
+    badge.className = "ai-lens-badge ai-lens-waiting";
+    badge.textContent = "";
+    badge.title = "Scoring";
+    const spinner = document.createElement("div");
+    spinner.className = "ai-lens-spinner";
+    badge.appendChild(spinner);
     if (!badge.parentElement) document.body.appendChild(badge);
     return badge;
   }
@@ -288,11 +311,13 @@
 
   return {
     isLikely: isLikely,
+    scoreLabel: scoreLabel,
     pageShare: pageShare,
     badgeView: badgeView,
     freshPassages: freshPassages,
     paintLikely: paintLikely,
     paintBadge: paintBadge,
+    paintSpinner: paintSpinner,
     clearMarks: clearMarks,
     pruneMarks: pruneMarks,
     watchPassages: watchPassages,

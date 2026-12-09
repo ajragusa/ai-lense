@@ -74,3 +74,22 @@
   background: #f3d2cf;
   color: #6d1f1a;
 }
+
+#ai-lens-badge.ai-lens-waiting {
+  background: #ffffff;
+  color: #1a1a1a;
+  padding: 8px;
+}
+
+.ai-lens-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid #d0d0d0;
+  border-top-color: #1a1a1a;
+  border-radius: 50%;
+  animation: ai-lens-spin 0.8s linear infinite;
+}
+
+@keyframes ai-lens-spin {
+  to { transform: rotate(360deg); }
+}

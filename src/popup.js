@@ -80,13 +80,19 @@
     };
   }
 
+  function scoreLabel(percent) {
+    if (typeof module === "object" && module.exports) return require("./marks.js").scoreLabel(percent);
+    return globalThis.AILens.scoreLabel(percent);
+  }
+
   function formatResult(result) {
-    if (result && result.kind === "score") return "score " + result.ai;
+    if (result && result.kind === "score") return scoreLabel(Math.round(result.ai * 100));
     if (result && result.kind === "reason") return result.reason;
     return "unavailable";
   }
 
   function showResult(node, result) {
+    node.classList.remove("waiting");
     node.textContent = formatResult(result);
     node.style.color = result && result.kind === "score" ? "" : "#333333";
   }
@@ -201,7 +207,7 @@
       const response = await sendScan(chromeApi, tab.id);
       if (!response || response.passages === 0) return { kind: "reason", reason: "no passages" };
       if (response.reason) return { kind: "reason", reason: response.reason };
-      if (response.percent != null) return { kind: "reason", reason: response.percent + "% AI" };
+      if (response.percent != null) return { kind: "reason", reason: scoreLabel(response.percent) };
       return null;
     } catch (error) {
       return cannotScore();
@@ -286,7 +292,8 @@
       pageButton.addEventListener("click", () => {
         if (scanInFlight) return;
         scanInFlight = true;
-        resultNode.textContent = "Scoring…";
+        resultNode.classList.add("waiting");
+        resultNode.textContent = "Scoring";
         resultNode.style.color = "#333333";
         persist(() => {
           chromeApi.tabs.query({ active: true, currentWindow: true }, (tabs) => {
@@ -294,6 +301,7 @@
             scoreThisPage(chromeApi, tab).then((outcome) => {
               if (outcome) showResult(resultNode, outcome);
               else {
+                resultNode.classList.remove("waiting");
                 resultNode.textContent = "";
                 resultNode.style.color = "";
               }

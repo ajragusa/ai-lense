@@ -9,11 +9,13 @@ const { JSDOM } = require("jsdom");
 const { collect } = require("../src/extract.js");
 const {
   isLikely,
+  scoreLabel,
   pageShare,
   badgeView,
   freshPassages,
   paintLikely,
   paintBadge,
+  paintSpinner,
   clearMarks,
   pruneMarks,
   watchPassages,
@@ -66,7 +68,7 @@ test("one mark per likely passage, and a failure is not score 0", () => {
   assert.equal(overlay.parentElement, document.body);
   assert.equal(article.contains(overlay), false);
   assert.equal(overlay.children.length, 1);
-  assert.equal(overlay.children[0].textContent, "AI 0.91");
+  assert.equal(overlay.children[0].textContent, "91% AI");
   assert.equal(overlay.children[0].classList.contains("red"), true);
   const marked = [...overlay.children].map((node) => node.textContent).join("\n");
   assert.equal(marked.includes("unavailable"), false);
@@ -82,11 +84,11 @@ test("timeline marks a tweet in its score band and not the outside paragraph", (
   assert.equal(passages.length, 1);
   const low = paintLikely(document, passages, [{ kind: "score", ai: 0.2 }]);
   assert.equal(low.children.length, 1);
-  assert.equal(low.children[0].textContent, "AI 0.2");
+  assert.equal(low.children[0].textContent, "80% Human");
   assert.equal(low.children[0].classList.contains("green"), true);
   const overlay = paintLikely(document, passages, [{ kind: "score", ai: 0.91 }]);
   assert.equal(overlay.children.length, 1);
-  assert.equal(overlay.children[0].textContent, "AI 0.91");
+  assert.equal(overlay.children[0].textContent, "91% AI");
   assert.equal(overlay.children[0].classList.contains("red"), true);
   const article = document.querySelector("article");
   assert.equal(article.contains(overlay), false);
@@ -112,15 +114,17 @@ test("every numeric score is chipped and highlighted in its band", () => {
   const overlay = paintLikely(document, passages, results);
   assert.equal(overlay.children.length, 4);
   assert.equal(overlay.children[0].classList.contains("green"), true);
-  assert.equal(overlay.children[0].textContent, "AI 0.39");
-  assert.equal(overlay.children[1].classList.contains("yellow"), true);
+  assert.equal(overlay.children[0].textContent, "61% Human");
+  assert.equal(overlay.children[1].classList.contains("green"), true);
+  assert.equal(overlay.children[1].textContent, "60% Human");
   assert.equal(overlay.children[2].classList.contains("yellow"), true);
+  assert.equal(overlay.children[2].textContent, "AI Assisted");
   assert.equal(overlay.children[3].classList.contains("red"), true);
-  assert.equal(overlay.children[3].textContent, "AI 0.7");
+  assert.equal(overlay.children[3].textContent, "70% AI");
   assert.equal(overlay.textContent.includes("not enough to score"), false);
   assert.equal(overlay.textContent.includes("unavailable"), false);
-  assert.equal(document.defaultView.CSS.highlights.get("ai-lens-green").ranges.size, 1);
-  assert.equal(document.defaultView.CSS.highlights.get("ai-lens-yellow").ranges.size, 2);
+  assert.equal(document.defaultView.CSS.highlights.get("ai-lens-green").ranges.size, 2);
+  assert.equal(document.defaultView.CSS.highlights.get("ai-lens-yellow").ranges.size, 1);
   assert.equal(document.defaultView.CSS.highlights.get("ai-lens-red").ranges.size, 1);
   assert.equal(document.querySelector("article").contains(overlay), false);
 });
@@ -143,10 +147,11 @@ test("five local bodies highlight each score in its band", () => {
   const css = fs.readFileSync(path.join(__dirname, "..", "src", "overlay.css"), "utf8");
   assert.equal(overlay.children.length, 3);
   assert.equal(overlay.children[0].classList.contains("green"), true);
-  assert.equal(overlay.children[0].textContent, "AI 0.39");
+  assert.equal(overlay.children[0].textContent, "61% Human");
   assert.equal(overlay.children[1].classList.contains("yellow"), true);
+  assert.equal(overlay.children[1].textContent, "AI Assisted");
   assert.equal(overlay.children[2].classList.contains("red"), true);
-  assert.equal(overlay.children[2].textContent, "AI 0.91");
+  assert.equal(overlay.children[2].textContent, "91% AI");
   assert.equal(overlay.textContent.includes("not enough to score"), false);
   assert.equal(overlay.textContent.includes("unavailable"), false);
   const highlight = document.defaultView.CSS.highlights.get("ai-lens-red");
@@ -177,19 +182,28 @@ test("the page badge is the length-weighted average score", () => {
   assert.equal(share.likelyCount, 1);
   assert.equal(share.scoredCount, 2);
   assert.equal(pageShare([{ text: "hello" }], [{ kind: "reason", reason: "not enough to score" }]).percent, null);
+  assert.equal(scoreLabel(25), "75% Human");
+  assert.equal(scoreLabel(28), "72% Human");
+  assert.equal(scoreLabel(50), "50% Human");
+  assert.equal(scoreLabel(51), "AI Assisted");
+  assert.equal(scoreLabel(70), "70% AI");
   assert.equal(badgeView(null).text, "");
-  assert.equal(badgeView(0).text, "0%");
+  assert.equal(badgeView(0).text, "100%");
+  assert.equal(badgeView(0).label, "100% Human");
   assert.equal(badgeView(0).color, "#1e7a3a");
   assert.equal(badgeView(39).color, "#1e7a3a");
-  assert.equal(badgeView(40).color, "#8a6a00");
+  assert.equal(badgeView(50).color, "#1e7a3a");
+  assert.equal(badgeView(51).text, "AI");
+  assert.equal(badgeView(51).color, "#8a6a00");
   assert.equal(badgeView(70).text, "70%");
+  assert.equal(badgeView(70).label, "70% AI");
   assert.equal(badgeView(70).color, "#8c2f2a");
 
   const dom = new JSDOM("<!doctype html><body><article><p>Lead</p></article></body>");
   const document = dom.window.document;
   const badge = paintBadge(document, share);
   const article = document.querySelector("article");
-  assert.equal(badge.textContent, "55% AI");
+  assert.equal(badge.textContent, "AI Assisted");
   assert.equal(badge.classList.contains("yellow"), true);
   assert.equal(badge.title, "2 scored passages");
   assert.equal(badge.parentElement, document.body);
@@ -198,7 +212,11 @@ test("the page badge is the length-weighted average score", () => {
   assert.match(css, /#ai-lens-badge[\s\S]*position:\s*fixed/);
   paintBadge(document, { percent: 10, likelyCount: 0, scoredCount: 2 });
   assert.equal(document.getElementById("ai-lens-badge").classList.contains("green"), true);
-  assert.equal(document.getElementById("ai-lens-badge").textContent, "10% AI");
+  assert.equal(document.getElementById("ai-lens-badge").textContent, "90% Human");
+  const waiting = paintSpinner(document);
+  assert.equal(waiting.classList.contains("ai-lens-waiting"), true);
+  assert.equal(waiting.querySelector(".ai-lens-spinner").className, "ai-lens-spinner");
+  assert.match(css, /@keyframes ai-lens-spin/);
   clearMarks(document);
   assert.equal(document.getElementById("ai-lens-badge"), null);
 });
@@ -249,7 +267,7 @@ test("a removed passage loses its chip and highlight", () => {
   passages[0].node.remove();
   pruneMarks(document, seen);
   assert.equal(document.getElementById("ai-lens-overlay").children.length, 1);
-  assert.equal(document.getElementById("ai-lens-overlay").children[0].textContent, "AI 0.2");
+  assert.equal(document.getElementById("ai-lens-overlay").children[0].textContent, "80% Human");
   assert.equal(seen.has(passages[0].node), false);
   assert.equal(seen.has(passages[1].node), true);
   assert.equal(highlights.get("ai-lens-red").ranges.size, 0);
@@ -344,7 +362,7 @@ test("a failed second passage leaves the first score in place", async () => {
   const scored = await handleScoreTexts(passages.map((passage) => passage.text), chromeApi, fetch);
   const overlay = paintLikely(document, passages, scored.results);
   assert.equal(overlay.children.length, 1);
-  assert.equal(overlay.children[0].textContent, "AI 0.91");
+  assert.equal(overlay.children[0].textContent, "91% AI");
   assert.equal(overlay.textContent.includes("unavailable"), false);
   assert.equal(document.querySelector("article").contains(overlay), false);
   server.close();

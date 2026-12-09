@@ -124,10 +124,10 @@ test("a page share sets the toolbar badge for that tab", () => {
   };
   listenWorker(chromeApi, fetch);
   listener({ type: "page-badge", percent: 67 }, { tab: { id: 4 } }, () => {});
-  assert.equal(badges[0].text, "67%");
+  assert.equal(badges[0].text, "AI");
   assert.equal(badges[0].tabId, 4);
   assert.equal(badges[1].color, "#8a6a00");
-  assert.equal(badges[2].title, "AI Lens 67%");
+  assert.equal(badges[2].title, "AI Lens AI Assisted");
   listener({ type: "page-badge", percent: null }, { tab: { id: 4 } }, () => {});
   assert.equal(badges[3].text, "");
   assert.equal(badges[5].title, "AI Lens");
@@ -173,8 +173,9 @@ test("the worker tells open pages when automatic scanning changes", async () => 
 });
 
 test("formatResult never prints a failed call as score 0", () => {
-  assert.equal(formatResult({ kind: "score", ai: 0.91 }), "score 0.91");
-  assert.equal(formatResult({ kind: "score", ai: 0 }), "score 0");
+  assert.equal(formatResult({ kind: "score", ai: 0.91 }), "91% AI");
+  assert.equal(formatResult({ kind: "score", ai: 0.25 }), "75% Human");
+  assert.equal(formatResult({ kind: "score", ai: 0 }), "100% Human");
   assert.equal(formatResult({ kind: "unavailable", reason: "http 500" }), "unavailable");
   assert.equal(formatResult({ kind: "reason", reason: "not enough to score" }), "not enough to score");
 });
@@ -241,7 +242,7 @@ test("popup click shows the mock score and then unavailable", async () => {
 
   document.getElementById("score-passage").click();
   await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.equal(document.getElementById("result").textContent, "score 0.91");
+  assert.equal(document.getElementById("result").textContent, "91% AI");
   assert.equal(stored.llmToken, "secret-token");
   assert.equal(JSON.stringify(document.body.innerHTML).includes("secret-token"), false);
 
@@ -366,14 +367,14 @@ test("popup scores both modes and keeps the chat URL", async () => {
 
   document.getElementById("score-passage").click();
   await inflight;
-  assert.equal(result.textContent, "score 0.91");
+  assert.equal(result.textContent, "91% AI");
 
   chooseMode(document, dom.window, "scorer");
   document.getElementById("endpoint").value = "http://127.0.0.1:" + scorer.address().port + "/score";
   document.getElementById("token").value = "secret-token";
   document.getElementById("score-passage").click();
   await inflight;
-  assert.equal(result.textContent, "score 0.91");
+  assert.equal(result.textContent, "91% AI");
 
   chooseMode(document, dom.window, "llm");
   assert.equal(
@@ -515,10 +516,14 @@ test("Score this page scans the active tab and shows a page it cannot score", as
   button.click();
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(sent, [{ tabId: 4, message: { type: "scan" } }]);
+  const pending = document.getElementById("result");
+  assert.equal(pending.classList.contains("waiting"), true);
+  assert.equal(pending.textContent, "Scoring");
   releaseScan();
   await scanGate;
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(document.getElementById("result").textContent, "25% AI");
+  assert.equal(document.getElementById("result").classList.contains("waiting"), false);
+  assert.equal(document.getElementById("result").textContent, "75% Human");
 
   tab = { id: 5, url: "chrome://extensions/" };
   button.click();

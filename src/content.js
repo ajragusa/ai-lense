@@ -153,6 +153,9 @@
     }
     running = true;
     remember(batch);
+    try {
+      if (typeof lens.paintSpinner === "function") lens.paintSpinner(document);
+    } catch (error) {}
     const texts = batch.map((passage) => passage.text);
     const apply = (results) => {
       const rows = Array.isArray(results) ? results : unavailable(batch);
@@ -231,6 +234,9 @@
         } catch (error) {}
       };
       remember(passages);
+      try {
+        if (typeof lens.paintSpinner === "function") lens.paintSpinner(document);
+      } catch (error) {}
       askScores(texts).then(finish);
       return true;
     }

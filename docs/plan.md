@@ -156,8 +156,8 @@ The four slices above are landed. The extension currently always sends a chat-co
 
 A saved URL scans each visible http(s) page on load and when new passages appear. The same passage text is not sent twice. A hidden tab waits until it is visible.
 
-Each numeric score is highlighted in its band, with a side chip. Green is under 0.4, yellow is from 0.4 up to 0.7, and red is 0.7 and above. The highlight is a CSS highlight range and does not insert a node into the article or the timeline. A passage with no score stays unmarked.
+Each numeric score is highlighted, with a side chip. At 50% and under the chip is green and reads as the human share, so 25% is 75% Human. Above 50% it is yellow and reads AI Assisted. At 70% and above it is red and reads 70% AI. The highlight is a CSS highlight range and does not insert a node into the article or the timeline. A passage with no score stays unmarked. A spinner shows until the reply arrives.
 
 Your LLM scores the passages on a page in one chat completion and reads `{"scores":[...]}`. A page that does not fit is split, and a reply that is not a list of the right length falls back to one passage per request. **Scan pages automatically** is on unless `autoScan` is false. **Score this page** still scores the current tab once. The content script does not read storage, the token, or HTTP bodies. The worker answers `auto-scan-state` and messages open tabs when the setting or endpoint changes.
 
-The corner badge and the extension icon show the length-weighted average of the scores. Passages without a score stay out of that average. Under 40% the badge is green, from 40% up to 70% it is yellow, and at 70% it is red.
+The corner badge and the extension icon use the same labels as the chips for the length-weighted average. Passages without a score stay out of that average. At 50% and under the badge is green, above 50% it is yellow, and at 70% it is red.
