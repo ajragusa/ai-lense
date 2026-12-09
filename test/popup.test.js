@@ -480,7 +480,7 @@ test("Score this page scans the active tab and shows a page it cannot score", as
     query(_query, callback) { callback([tab]); },
     sendMessage(tabId, message) {
       sent.push({ tabId, message });
-      return scanGate.then(() => ({ passages: 3 }));
+      return scanGate.then(() => ({ passages: 3, percent: 25 }));
     },
   };
   chromeApi.scripting = {
@@ -501,7 +501,7 @@ test("Score this page scans the active tab and shows a page it cannot score", as
   releaseScan();
   await scanGate;
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(document.getElementById("result").textContent, "");
+  assert.equal(document.getElementById("result").textContent, "25% AI");
 
   tab = { id: 5, url: "chrome://extensions/" };
   button.click();

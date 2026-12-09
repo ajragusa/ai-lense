@@ -8,10 +8,21 @@
     root.AILens = Object.assign(root.AILens || {}, api);
   }
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
-  const SKIP = "nav, pre, code, script, style, noscript, .reflist, .refbegin, .navbox, .vertical-navbox, #toc, .mw-editsection, table";
+  const SKIP = "nav, header, footer, aside, pre, code, script, style, noscript, .reflist, .refbegin, .navbox, .vertical-navbox, #toc, .mw-editsection, table";
 
   function clean(node) {
     return node.textContent.replace(/\s+/g, " ").trim();
+  }
+
+  function blocks(container) {
+    const passages = [];
+    for (const node of container.querySelectorAll("p, blockquote")) {
+      if (node.closest(SKIP)) continue;
+      const text = clean(node);
+      if (text.length < 40) continue;
+      passages.push({ id: "block-" + passages.length, text: text, node: node });
+    }
+    return passages;
   }
 
   function collect(document) {
@@ -27,15 +38,12 @@
     }
 
     const container = document.querySelector("article") || document.querySelector("main");
-    if (!container) return [];
-    const passages = [];
-    for (const node of container.querySelectorAll("p, blockquote")) {
-      if (node.closest(SKIP)) continue;
-      const text = clean(node);
-      if (text.length < 40) continue;
-      passages.push({ id: "block-" + passages.length, text: text, node: node });
+    if (container) {
+      const inside = blocks(container);
+      if (inside.length > 0) return inside;
     }
-    return passages;
+    if (!document.body) return [];
+    return blocks(document.body);
   }
 
   function extract(document) {
