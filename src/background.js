@@ -63,18 +63,25 @@ if (typeof importScripts === "function") {
     return { results: results, elapsedMs: performance.now() - started };
   }
 
+  function unavailableResults(texts) {
+    if (!Array.isArray(texts)) return [];
+    return texts.map(() => ({ kind: "unavailable" }));
+  }
+
   function listen(chromeApi, fetchImpl) {
     chromeApi.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message.type === "score-text") {
-        handleScoreText(message.text, chromeApi, fetchImpl).then((payload) => {
-          sendResponse(payload.result);
-        });
+        handleScoreText(message.text, chromeApi, fetchImpl).then(
+          (payload) => sendResponse(payload.result),
+          () => sendResponse({ kind: "unavailable" })
+        );
         return true;
       }
       if (message.type === "score-passages") {
-        handleScoreTexts(message.texts, chromeApi, fetchImpl).then((payload) => {
-          sendResponse(payload.results);
-        });
+        handleScoreTexts(message.texts, chromeApi, fetchImpl).then(
+          (payload) => sendResponse(payload.results),
+          () => sendResponse(unavailableResults(message.texts))
+        );
         return true;
       }
     });

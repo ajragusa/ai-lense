@@ -17,7 +17,7 @@ const {
   LLM_HELP,
   SCORER_HELP,
 } = require("../src/popup.js");
-const { handleScoreText } = require("../src/background.js");
+const { handleScoreText, listen: listenForScore } = require("../src/background.js");
 
 const PASSAGE = "The council met on Tuesday.";
 
@@ -421,7 +421,7 @@ test("Score this page scans the active tab and shows a page it cannot score", as
   assert.equal(sent.length, 1);
 });
 
-test("content script registers one scan listener", () => {
+test("content script registers one scan listener", async () => {
   const listeners = [];
   const painted = [];
   let outbound = null;
@@ -430,11 +430,10 @@ test("content script registers one scan listener", () => {
     chrome: {
       runtime: {
         onMessage: { addListener(fn) { listeners.push(fn); } },
-        sendMessage(message, callback) {
+        sendMessage(message) {
           outbound = message;
-          callback([{ kind: "score", ai: 0.2 }]);
+          return Promise.resolve([{ kind: "score", ai: 0.2 }]);
         },
-        lastError: undefined,
       },
     },
     document: {},
@@ -451,10 +450,70 @@ test("content script registers one scan listener", () => {
   let replied = null;
   const keep = listeners[0]({ type: "scan" }, {}, (response) => { replied = response; });
   assert.equal(keep, true);
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(outbound.type, "score-passages");
   assert.equal(outbound.texts[0], "Hello from the article body.");
   assert.equal(replied.passages, 1);
   assert.equal(painted[0].results[0].ai, 0.2);
+
+  context.chrome.runtime.sendMessage = () => Promise.reject(new Error("Could not establish connection. Receiving end does not exist."));
+  let failedReply = null;
+  listeners[0]({ type: "scan" }, {}, (response) => { failedReply = response; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(failedReply.passages, 1);
+  assert.equal(painted[1].results[0].kind, "unavailable");
+  assert.equal(Object.hasOwn(painted[1].results[0], "ai"), false);
+});
+
+test("a handler rejection still answers the page", async () => {
+  let listener;
+  const chromeApi = {
+    storage: {
+      local: {
+        get() { throw new Error("storage down"); },
+      },
+    },
+    runtime: {
+      onMessage: { addListener(fn) { listener = fn; } },
+    },
+  };
+  listenForScore(chromeApi, fetch);
+  let replied = null;
+  const keep = listener({ type: "score-passages", texts: ["alpha passage"] }, {}, (results) => {
+    replied = results;
+  });
+  assert.equal(keep, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(replied.length, 1);
+  assert.equal(replied[0].kind, "unavailable");
+  assert.equal(Object.hasOwn(replied[0], "ai"), false);
+});
+
+test("a rejected page score still answers the popup", async () => {
+  let listener;
+  const chromeApi = {
+    storage: {
+      local: {
+        get(_keys, callback) {
+          callback({ mode: "llm", llmEndpoint: "http://127.0.0.1:9/score", llmToken: "", llmModel: "" });
+        },
+      },
+    },
+    runtime: {
+      onMessage: { addListener(fn) { listener = fn; } },
+    },
+  };
+  listenForScore(chromeApi, () => Promise.reject(new Error("connect ECONNREFUSED")));
+  let replied = null;
+  const keep = listener({ type: "score-passages", texts: ["alpha passage", "beta passage"] }, {}, (results) => {
+    replied = results;
+  });
+  assert.equal(keep, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(replied.length, 2);
+  assert.equal(replied[0].kind, "unavailable");
+  assert.equal(replied[1].kind, "unavailable");
+  assert.equal(Object.hasOwn(replied[0], "ai"), false);
 });
 
 test("worker p95 against a local mock stays under 50 ms in each mode", async () => {
