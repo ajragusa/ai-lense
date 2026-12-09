@@ -151,3 +151,11 @@ The four slices above are landed. The extension currently always sends a chat-co
 - [x] Live. On the VM, point `MODEL_PATH` at the GGUF, set the shared token, and curl a short passage and a passage of a few hundred tokens. Pass means the short one returns the reason, and the long one returns `ai` and `raw`. Repeat with the wrong token. Pass means 401. `stories260K-f32.gguf` was the file. "Hi there." returned `{"reason": "not enough to score"}` and no `ai`. A 193-token passage returned `ai` and `raw` in 41.266 ms. The wrong token returned 401.
 - [x] Perf. Against the stubbed model, 20 calls after one warmup stay under a p95 of 50 ms. A real GGUF is timed on the VM and recorded. It is not a fail line. The forward pass depends on that file and that machine. Stub p95 was 1.679 ms. The 193-token call on this VM took 41.266 ms.
 - [ ] Operator review before merge. The service holds the model and the shared token.
+
+## pr-watch
+
+A saved URL scans each visible http(s) page on load and when new passages appear. The same passage text is not sent twice. A hidden tab waits until it is visible.
+
+Only a score of 0.7 or above is highlighted, with the red side chip. The highlight is a CSS highlight range and does not insert a node into the article or the timeline. Green, yellow, grey, and unavailable stay unmarked.
+
+**Scan pages automatically** is on unless `autoScan` is false. **Score this page** still scores the current tab once. The content script does not read storage, the token, or HTTP bodies. The worker answers `auto-scan-state` and messages open tabs when the setting or endpoint changes.

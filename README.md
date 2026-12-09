@@ -22,6 +22,8 @@ npm test
 5. Choose **Your LLM** or **Custom Scorer**.
 6. Paste a passage and press **Score passage**, or press **Score this page** on an http or https tab.
 
+With a URL saved, a visible page is scanned on its own, including passages that show up later. A passage that scores 0.7 or above is highlighted in red and gets a side chip. Other passages are left unmarked. Uncheck **Scan pages automatically** to stop that. **Score this page** still scores the tab once. A hidden tab waits until you open it. The same passage text is not sent twice.
+
 **Your LLM** is the default. Set the chat-completions URL. Fill in **Model** only when the server requires a name. The extension sends a chat prompt and reads `{"ai": ...}` from the reply. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL. The body is `messages`. The system message asks for JSON `{"ai": <number from 0 through 1>}`. The passage is the user message. `model` is included only when that field is non-empty.
 
 **Custom Scorer** is for a program you run. The score comes from token probabilities or a classifier, which a chat call does not return. Set that program's URL. There is no model field. The body is `{ "text": "<passage>" }`. The program returns `ai`, `score`, `probability`, or a chat completion whose content is that JSON. `src/score.js` already accepts those replies. The program in this repository is `scorer/`, below.

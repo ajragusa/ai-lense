@@ -8,6 +8,8 @@
     label { display: block; margin: 8px 0 4px; }
     input, textarea { width: 100%; box-sizing: border-box; }
     button { margin-top: 8px; }
+    .check { display: flex; gap: 6px; align-items: center; margin-top: 12px; }
+    .check input { width: auto; }
     #result { margin-top: 12px; font-weight: 600; }
     fieldset { border: 0; margin: 0; padding: 0; }
     .mode { display: flex; gap: 12px; }
@@ -34,6 +36,7 @@
   <input id="token" type="password" autocomplete="off">
   <label for="passage">Passage</label>
   <textarea id="passage" rows="4"></textarea>
+  <label class="check" for="auto-scan"><input id="auto-scan" type="checkbox" checked> Scan pages automatically</label>
   <button id="score-passage" type="button">Score passage</button>
   <button id="score-page" type="button">Score this page</button>
   <p id="result"></p>

@@ -12,10 +12,11 @@ const {
   showResult,
   bindPopup,
   readSettings,
+  autoEnabled,
   LLM_HELP,
   SCORER_HELP,
 } = require("../src/popup.js");
-const { handleScoreText } = require("../src/background.js");
+const { handleScoreText, listen: listenWorker } = require("../src/background.js");
 
 const PASSAGE = "The council met on Tuesday.";
 
@@ -62,6 +63,71 @@ test("a saved endpoint from the previous build loads into Your LLM", () => {
   assert.equal(settings.llmModel, "local");
   assert.equal(settings.llmToken, "old-token");
   assert.equal(settings.scorerEndpoint, "");
+});
+
+test("automatic scanning is on unless it is turned off or the URL is empty", () => {
+  assert.equal(readSettings({}).autoScan, true);
+  assert.equal(readSettings({ autoScan: false }).autoScan, false);
+  assert.equal(autoEnabled({ endpoint: "http://127.0.0.1:9/score" }), true);
+  assert.equal(autoEnabled({ mode: "llm", llmEndpoint: "http://127.0.0.1:9/score" }), true);
+  assert.equal(autoEnabled({ autoScan: false, mode: "llm", llmEndpoint: "http://127.0.0.1:9/score" }), false);
+  assert.equal(autoEnabled({}), false);
+  assert.equal(autoEnabled({ mode: "scorer", scorerEndpoint: "" }), false);
+  assert.equal(autoEnabled({ mode: "scorer", scorerEndpoint: "http://127.0.0.1:9/score" }), true);
+});
+
+test("the automatic scan checkbox stores on and off", () => {
+  const stored = { llmEndpoint: "http://llm.example/v1/chat/completions", autoScan: false };
+  const dom = popupDom();
+  const document = dom.window.document;
+  bindPopup(document, memoryChrome(stored));
+  const box = document.getElementById("auto-scan");
+  assert.equal(box.checked, false);
+  box.checked = true;
+  box.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  assert.equal(stored.autoScan, true);
+  box.checked = false;
+  box.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  assert.equal(stored.autoScan, false);
+});
+
+test("the worker tells open pages when automatic scanning changes", async () => {
+  const stored = { mode: "llm", llmEndpoint: "http://127.0.0.1:9/score" };
+  const sent = [];
+  let onMessage;
+  let onChanged;
+  const chromeApi = memoryChrome(stored);
+  chromeApi.runtime = {
+    onMessage: { addListener(fn) { onMessage = fn; } },
+  };
+  chromeApi.storage.onChanged = { addListener(fn) { onChanged = fn; } };
+  chromeApi.tabs = {
+    query(query, callback) {
+      assert.deepEqual(query.url, ["http://*/*", "https://*/*"]);
+      callback([{ id: 4 }, { id: 9 }]);
+    },
+    sendMessage(id, message, callback) {
+      sent.push({ id, message });
+      if (callback) callback();
+    },
+  };
+  listenWorker(chromeApi, fetch);
+  const state = await new Promise((resolve) => {
+    const pending = onMessage({ type: "auto-scan-state" }, {}, resolve);
+    assert.equal(pending, true);
+  });
+  assert.deepEqual(state, { enabled: true });
+  stored.autoScan = false;
+  onChanged({ autoScan: { newValue: false } }, "local");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(sent, [
+    { id: 4, message: { type: "auto-scan", enabled: false } },
+    { id: 9, message: { type: "auto-scan", enabled: false } },
+  ]);
+  sent.length = 0;
+  onChanged({ unrelated: { newValue: 1 } }, "local");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(sent.length, 0);
 });
 
 test("formatResult never prints a failed call as score 0", () => {

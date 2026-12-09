@@ -32,3 +32,8 @@
   background: #eeeeee;
   color: #333333;
 }
+
+::highlight(ai-lens-ai) {
+  background-color: #f3d2cf;
+  color: #6d1f1a;
+}
