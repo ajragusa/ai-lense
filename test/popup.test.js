@@ -9,6 +9,7 @@ const { JSDOM } = require("jsdom");
 const vm = require("node:vm");
 const {
   buildScoreRequest,
+  buildBulkScoreRequest,
   formatResult,
   showResult,
   bindPopup,
@@ -18,7 +19,7 @@ const {
   LLM_HELP,
   SCORER_HELP,
 } = require("../src/popup.js");
-const { handleScoreText, listen: listenWorker } = require("../src/background.js");
+const { handleScoreText, handleScoreTexts, listen: listenWorker } = require("../src/background.js");
 const listenForScore = listenWorker;
 
 const PASSAGE = "The council met on Tuesday.";
@@ -43,6 +44,22 @@ test("an empty model is left off the chat request", () => {
 test("a missing token adds no authorization header", () => {
   const request = buildScoreRequest("http://127.0.0.1:9/score", "", PASSAGE);
   assert.equal(Object.hasOwn(request.headers, "authorization"), false);
+});
+
+test("a bulk chat request lists every passage and keeps the token in the header", () => {
+  const request = buildBulkScoreRequest(
+    "http://127.0.0.1:9/v1/chat/completions",
+    "secret-token",
+    ["First passage here.", "Second passage here."],
+    "local"
+  );
+  const body = JSON.parse(request.body);
+  assert.equal(body.model, "local");
+  assert.match(body.messages[0].content, /\{"scores":\[/);
+  assert.match(body.messages[1].content, /Passage 1:\nFirst passage here\./);
+  assert.match(body.messages[1].content, /Passage 2:\nSecond passage here\./);
+  assert.equal(request.headers.authorization, "Bearer secret-token");
+  assert.equal(request.body.includes("secret-token"), false);
 });
 
 test("custom scorer sends text and keeps the token in the header", () => {
@@ -613,6 +630,89 @@ test("a rejected page score still answers the popup", async () => {
   assert.equal(replied[0].kind, "unavailable");
   assert.equal(replied[1].kind, "unavailable");
   assert.equal(Object.hasOwn(replied[0], "ai"), false);
+});
+
+test("Your LLM scores a page in one completion and falls back when the list is missing", async () => {
+  let shape = "list";
+  const bodies = [];
+  const server = await listen((req, res) => {
+    let raw = "";
+    req.on("data", (chunk) => { raw += chunk; });
+    req.on("end", () => {
+      bodies.push(raw);
+      const count = (raw.match(/Passage \d+:/g) || []).length;
+      res.writeHead(200, { "content-type": "application/json" });
+      if (count > 1 && shape === "list") {
+        const scores = [];
+        for (let i = 0; i < count; i++) scores.push(0.42);
+        if (count === 2) {
+          scores[0] = 0.2;
+          scores[1] = 0.81;
+        }
+        res.end(JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ scores: scores }) } }],
+        }));
+        return;
+      }
+      if (count > 1) {
+        res.end(JSON.stringify({ ai: 0.5 }));
+        return;
+      }
+      const ai = raw.includes("Second") ? 0.9 : 0.2;
+      res.end(JSON.stringify({ ai: ai }));
+    });
+  });
+  const endpoint = "http://127.0.0.1:" + server.address().port + "/v1/chat/completions";
+  const stored = { mode: "llm", llmEndpoint: endpoint, llmToken: "secret-token", llmModel: "local" };
+  try {
+    const scored = await handleScoreTexts(
+      ["First passage here.", "Second passage here."],
+      memoryChrome(stored),
+      fetch
+    );
+    assert.equal(bodies.length, 1);
+    assert.equal(bodies[0].includes("secret-token"), false);
+    assert.equal(scored.results[0].ai, 0.2);
+    assert.equal(scored.results[1].ai, 0.81);
+
+    shape = "one";
+    bodies.length = 0;
+    const again = await handleScoreTexts(
+      ["First passage here.", "Second passage here."],
+      memoryChrome(stored),
+      fetch
+    );
+    assert.equal(bodies.length, 3);
+    assert.equal(again.results[0].ai, 0.2);
+    assert.equal(again.results[1].ai, 0.9);
+
+    bodies.length = 0;
+    const many = [];
+    for (let i = 0; i < 25; i++) many.push("Block " + i + " is long enough to score on its own.");
+    shape = "list";
+    const wide = await handleScoreTexts(many, memoryChrome(stored), fetch);
+    assert.equal(bodies.length, 2);
+    assert.equal(wide.results.length, 25);
+    assert.equal(wide.results[0].ai, 0.42);
+    assert.equal(wide.results[24].kind, "score");
+
+    bodies.length = 0;
+    stored.mode = "scorer";
+    stored.scorerEndpoint = endpoint;
+    stored.scorerToken = "secret-token";
+    const custom = await handleScoreTexts(
+      ["First passage here.", "Second passage here."],
+      memoryChrome(stored),
+      fetch
+    );
+    assert.equal(bodies.length, 2);
+    assert.equal(JSON.parse(bodies[0]).text, "First passage here.");
+    assert.equal(JSON.parse(bodies[1]).text, "Second passage here.");
+    assert.equal(custom.results[0].ai, 0.2);
+    assert.equal(custom.results[1].ai, 0.9);
+  } finally {
+    server.close();
+  }
 });
 
 test("worker p95 against a local mock stays under 50 ms in each mode", async () => {

@@ -41,6 +41,33 @@
     return payload;
   }
 
+  function bulkPayload(texts, model) {
+    const body = texts.map((text, index) => "Passage " + (index + 1) + ":\n" + text).join("\n\n");
+    const payload = {
+      messages: [
+        {
+          role: "system",
+          content:
+            'Score each passage. Reply with only JSON {"scores":[<number from 0 through 1>, ...]} with one number per passage, in the same order. 0 is human. 1 is machine-written.',
+        },
+        { role: "user", content: body },
+      ],
+    };
+    if (model) payload.model = model;
+    return payload;
+  }
+
+  function buildBulkScoreRequest(endpoint, token, texts, model) {
+    const headers = { "content-type": "application/json" };
+    if (token) headers.authorization = "Bearer " + token;
+    return {
+      url: endpoint,
+      method: "POST",
+      headers: headers,
+      body: JSON.stringify(bulkPayload(texts, model)),
+    };
+  }
+
   function buildScoreRequest(endpoint, token, text, model, mode) {
     const headers = { "content-type": "application/json" };
     if (token) headers.authorization = "Bearer " + token;
@@ -126,7 +153,7 @@
   }
 
   const LLM_HELP =
-    'The extension sends a chat prompt and reads {"ai": ...} from the reply. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL.';
+    'A page goes out as one chat prompt. The reply is {"scores":[...]}, one number per passage. A single passage still reads {"ai": ...}. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL.';
   const SCORER_HELP =
     "You run a program that receives the passage and returns the number. Use this when the score comes from token probabilities or a classifier, which a chat call does not return.";
   const CONTENT_FILES = ["src/extract.js", "src/marks.js", "src/content.js"];
@@ -281,6 +308,7 @@
 
   return {
     buildScoreRequest: buildScoreRequest,
+    buildBulkScoreRequest: buildBulkScoreRequest,
     formatResult: formatResult,
     showResult: showResult,
     bindPopup: bindPopup,

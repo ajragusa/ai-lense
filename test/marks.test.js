@@ -351,9 +351,22 @@ test("a failed second passage leaves the first score in place", async () => {
 });
 
 test("twenty local passages finish within 20 times one call", async () => {
+  let calls = 0;
   const server = await listen((req, res) => {
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end('{"ai":0.42}');
+    let raw = "";
+    req.on("data", (chunk) => { raw += chunk; });
+    req.on("end", () => {
+      calls += 1;
+      const count = (raw.match(/Passage \d+:/g) || []).length;
+      res.writeHead(200, { "content-type": "application/json" });
+      if (count > 1) {
+        const scores = [];
+        for (let i = 0; i < count; i++) scores.push(0.42);
+        res.end(JSON.stringify({ scores: scores }));
+        return;
+      }
+      res.end('{"ai":0.42}');
+    });
   });
   const port = server.address().port;
   const chromeApi = {
@@ -371,8 +384,10 @@ test("twenty local passages finish within 20 times one call", async () => {
     texts.push("Passage " + i + " is long enough to be scored on its own in this fixture.");
   }
   const many = await handleScoreTexts(texts, chromeApi, fetch);
+  assert.equal(calls, 2);
   assert.equal(many.results.length, 20);
   assert.equal(many.results[0].ai, 0.42);
+  assert.equal(many.results[19].ai, 0.42);
   assert.ok(many.elapsedMs < one.elapsedMs * 20, "scan " + many.elapsedMs.toFixed(3) + " ms, one call " + one.elapsedMs.toFixed(3) + " ms");
   server.close();
 });

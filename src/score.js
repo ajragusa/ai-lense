@@ -20,17 +20,63 @@ function asNumber(raw) {
   return Number(text);
 }
 
+function sliceJson(text, open, close) {
+  const start = text.indexOf(open);
+  const end = text.lastIndexOf(close);
+  if (start === -1 || end <= start) return null;
+  try {
+    return JSON.parse(text.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+
 function parseModelJson(text) {
   let cleaned = text.replace(THINK_BLOCK, "").trim();
   cleaned = cleaned.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
   try {
     return JSON.parse(cleaned);
   } catch {
-    const start = cleaned.indexOf("{");
-    const end = cleaned.lastIndexOf("}");
-    if (start === -1 || end <= start) throw new Error("not json");
-    return JSON.parse(cleaned.slice(start, end + 1));
+    const object = sliceJson(cleaned, "{", "}");
+    if (object) return object;
+    const list = sliceJson(cleaned, "[", "]");
+    if (list) return list;
+    throw new Error("not json");
   }
+}
+
+function scoreItem(item) {
+  if (item && typeof item === "object") {
+    return interpret(200, JSON.stringify(item));
+  }
+  const ai = asNumber(item);
+  if (Number.isFinite(ai) && ai >= 0 && ai <= 1) return { kind: "score", ai };
+  return { kind: "unavailable", reason: "no ai probability in 0..1" };
+}
+
+function interpretList(httpStatus, bodyText, count) {
+  if (!Number.isInteger(count) || count < 1) return null;
+  if (httpStatus < 200 || httpStatus >= 300) return null;
+  let data;
+  try {
+    data = JSON.parse(bodyText);
+  } catch {
+    return null;
+  }
+  let payload = data;
+  const content = data && data.choices && data.choices[0] && data.choices[0].message
+    ? data.choices[0].message.content
+    : undefined;
+  if (typeof content === "string") {
+    try {
+      payload = parseModelJson(content);
+    } catch {
+      return null;
+    }
+  }
+  const list = Array.isArray(payload) ? payload : payload && payload.scores;
+  if (!Array.isArray(list) || list.length !== count) return null;
+  return list.map(scoreItem);
 }
 
 function interpret(httpStatus, bodyText) {
@@ -84,9 +130,9 @@ function bench(cases) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { interpret };
+  module.exports = { interpret, interpretList };
 } else if (typeof globalThis !== "undefined") {
-  globalThis.AILens = Object.assign(globalThis.AILens || {}, { interpret });
+  globalThis.AILens = Object.assign(globalThis.AILens || {}, { interpret, interpretList });
 }
 
 if (typeof module !== "undefined" && require.main === module) {
