@@ -33,7 +33,17 @@
   color: #333333;
 }
 
-::highlight(ai-lens-ai) {
+::highlight(ai-lens-green) {
+  background-color: #d9ead3;
+  color: #1e4d28;
+}
+
+::highlight(ai-lens-yellow) {
+  background-color: #fff2cc;
+  color: #7a5b00;
+}
+
+::highlight(ai-lens-red) {
   background-color: #f3d2cf;
   color: #6d1f1a;
 }

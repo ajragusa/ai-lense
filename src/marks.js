@@ -8,16 +8,26 @@
     root.AILens = Object.assign(root.AILens || {}, api);
   }
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
-  const HIGHLIGHT = "ai-lens-ai";
+  const HIGHLIGHTS = ["ai-lens-green", "ai-lens-yellow", "ai-lens-red"];
   const registries = new WeakMap();
 
   function isLikely(result) {
     return Boolean(result && result.kind === "score" && result.ai >= 0.7);
   }
 
+  function scoreBand(ai) {
+    if (ai < 0.4) return "green";
+    if (ai < 0.7) return "yellow";
+    return "red";
+  }
+
+  function highlightName(band) {
+    return "ai-lens-" + band;
+  }
+
   function pageShare(passages, results) {
     let scoredChars = 0;
-    let likelyChars = 0;
+    let weighted = 0;
     let scoredCount = 0;
     let likelyCount = 0;
     (passages || []).forEach((passage, index) => {
@@ -26,17 +36,15 @@
       const weight = passage && passage.text ? passage.text.length : 0;
       if (weight === 0) return;
       scoredChars += weight;
+      weighted += weight * result.ai;
       scoredCount += 1;
-      if (isLikely(result)) {
-        likelyChars += weight;
-        likelyCount += 1;
-      }
+      if (isLikely(result)) likelyCount += 1;
     });
     if (scoredChars === 0) {
       return { percent: null, likelyCount: 0, scoredCount: 0 };
     }
     return {
-      percent: Math.round((likelyChars / scoredChars) * 100),
+      percent: Math.round((weighted / scoredChars) * 100),
       likelyCount: likelyCount,
       scoredCount: scoredCount,
     };
@@ -83,13 +91,13 @@
     return view;
   }
 
-  function ensureHighlight(document) {
+  function ensureHighlight(document, name) {
     const view = highlightApi(document);
     if (!view) return null;
-    let highlight = view.CSS.highlights.get(HIGHLIGHT);
+    let highlight = view.CSS.highlights.get(name);
     if (!highlight) {
       highlight = new view.Highlight();
-      view.CSS.highlights.set(HIGHLIGHT, highlight);
+      view.CSS.highlights.set(name, highlight);
     }
     return highlight;
   }
@@ -99,11 +107,11 @@
     const mark = registry.marks.get(node);
     if (mark) mark.remove();
     registry.marks.delete(node);
-    const range = registry.ranges.get(node);
+    const entry = registry.ranges.get(node);
     const view = highlightApi(document);
-    if (range && view) {
-      const highlight = view.CSS.highlights.get(HIGHLIGHT);
-      if (highlight && highlight.delete) highlight.delete(range);
+    if (entry && view) {
+      const highlight = view.CSS.highlights.get(entry.name);
+      if (highlight && highlight.delete) highlight.delete(entry.range);
     }
     registry.ranges.delete(node);
     if (seen) seen.delete(node);
@@ -117,7 +125,7 @@
 
   function placeChip(document, passage, result) {
     const mark = document.createElement("div");
-    mark.className = "ai-lens-mark red";
+    mark.className = "ai-lens-mark " + scoreBand(result.ai);
     mark.dataset.passageId = passage.id;
     mark.dataset.kind = "score";
     mark.textContent = "AI " + result.ai;
@@ -134,13 +142,12 @@
 
   function paintLikely(document, passages, results) {
     const registry = registryFor(document);
-    const highlight = ensureHighlight(document);
     let overlay = document.getElementById("ai-lens-overlay");
     passages.forEach((passage, index) => {
       const node = passage.node;
       if (!node) return;
       const result = results[index];
-      if (!isLikely(result)) {
+      if (!result || result.kind !== "score") {
         dropNode(document, node);
         return;
       }
@@ -154,13 +161,19 @@
       const mark = placeChip(document, passage, result);
       overlay.appendChild(mark);
       registry.marks.set(node, mark);
+      const name = highlightName(scoreBand(result.ai));
+      const highlight = ensureHighlight(document, name);
       if (highlight && document.createRange) {
         const previous = registry.ranges.get(node);
-        if (previous && highlight.delete) highlight.delete(previous);
+        if (previous) {
+          const prior = highlightApi(document);
+          const oldSet = prior && prior.CSS.highlights.get(previous.name);
+          if (oldSet && oldSet.delete) oldSet.delete(previous.range);
+        }
         const range = document.createRange();
         range.selectNodeContents(node);
         highlight.add(range);
-        registry.ranges.set(node, range);
+        registry.ranges.set(node, { range: range, name: name });
       }
     });
     return removeOverlayIfEmpty(document);
@@ -177,9 +190,8 @@
     badge.id = "ai-lens-badge";
     badge.className = "ai-lens-badge " + shareBand(share.percent);
     badge.textContent = share.percent + "% AI";
-    const likely = share.likelyCount || 0;
     const scored = share.scoredCount || 0;
-    badge.title = likely + " of " + scored + " scored passages";
+    badge.title = scored + " scored passage" + (scored === 1 ? "" : "s");
     if (!badge.parentElement) document.body.appendChild(badge);
     return badge;
   }
@@ -191,9 +203,11 @@
     if (badge) badge.remove();
     const view = highlightApi(document);
     if (view) {
-      const highlight = view.CSS.highlights.get(HIGHLIGHT);
-      if (highlight && highlight.clear) highlight.clear();
-      if (view.CSS.highlights.delete) view.CSS.highlights.delete(HIGHLIGHT);
+      HIGHLIGHTS.forEach((name) => {
+        const highlight = view.CSS.highlights.get(name);
+        if (highlight && highlight.clear) highlight.clear();
+        if (view.CSS.highlights.delete) view.CSS.highlights.delete(name);
+      });
     }
     registries.delete(document);
   }

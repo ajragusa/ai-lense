@@ -514,6 +514,7 @@ test("content script registers one scan listener", async () => {
   const listeners = [];
   const painted = [];
   const messages = [];
+  const order = [];
   const { pageShare } = require("../src/marks.js");
   const code = fs.readFileSync(path.join(__dirname, "..", "src", "content.js"), "utf8");
   const context = {
@@ -522,6 +523,7 @@ test("content script registers one scan listener", async () => {
         onMessage: { addListener(fn) { listeners.push(fn); } },
         sendMessage(message) {
           messages.push(message);
+          order.push(message.type);
           return Promise.resolve([{ kind: "score", ai: 0.2 }]);
         },
       },
@@ -539,13 +541,17 @@ test("content script registers one scan listener", async () => {
   assert.equal(listeners.length, 1);
   assert.equal(context.AILens.scanBound, true);
   let replied = null;
-  const keep = listeners[0]({ type: "scan" }, {}, (response) => { replied = response; });
+  const keep = listeners[0]({ type: "scan" }, {}, (response) => {
+    replied = response;
+    order.push("response");
+  });
   assert.equal(keep, true);
   await new Promise((resolve) => setImmediate(resolve));
   const scored = messages.find((message) => message.type === "score-passages");
   const badge = messages.find((message) => message.type === "page-badge");
   assert.equal(scored.texts[0], "Hello from the article body.");
-  assert.equal(badge.percent, 0);
+  assert.equal(badge.percent, 20);
+  assert.ok(order.indexOf("response") < order.indexOf("page-badge"));
   assert.equal(replied.passages, 1);
   assert.equal(painted[0].results[0].ai, 0.2);
 

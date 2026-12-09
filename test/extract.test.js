@@ -56,6 +56,26 @@ test("a page without an article still scores its paragraphs", () => {
   assert.equal(passages[0].text.startsWith("The council met"), true);
 });
 
+test("a chat of message blocks is scored, and a short line is not the only passage", () => {
+  const document = new JSDOM(`<!doctype html><body>
+    <main>
+      <div class="thread">
+        <div class="msg">how do I install tailscale on my fedora machine today</div>
+        <div class="msg">
+          <div>On Fedora the recommended way is to use the official repository and then start the daemon.</div>
+          <div>The manual method writes a repo file and installs the package with the system package manager.<pre><code>sudo dnf install tailscale</code></pre></div>
+        </div>
+      </div>
+    </main>
+  </body>`).window.document;
+  const passages = extract(document);
+  assert.equal(passages.length, 3);
+  assert.equal(passages[0].text.startsWith("how do I install"), true);
+  assert.equal(passages[1].text.startsWith("On Fedora"), true);
+  assert.equal(passages[2].text.startsWith("The manual method"), true);
+  assert.equal(joined(passages).includes("sudo dnf"), false);
+});
+
 test("article extract stays under 100 ms", () => {
   const html = fs.readFileSync(path.join(pages, "article.html"), "utf8");
   const started = performance.now();
