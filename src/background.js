@@ -1,7 +1,7 @@
 "use strict";
 
 if (typeof importScripts === "function") {
-  importScripts("score.js", "popup.js", "client.js");
+  importScripts("score.js", "popup.js", "client.js", "marks.js");
 }
 
 (function (root, factory) {
@@ -23,15 +23,67 @@ if (typeof importScripts === "function") {
     return globalThis.AILens;
   }
 
-  function readConfig(chromeApi) {
+  function marksApi() {
+    if (typeof module === "object" && module.exports) return require("./marks.js");
+    return globalThis.AILens;
+  }
+
+  function showPageBadge(chromeApi, tabId, percent) {
+    if (tabId == null || !chromeApi.action || !chromeApi.action.setBadgeText) return;
+    const view = marksApi().badgeView(percent);
+    chromeApi.action.setBadgeText({ text: view.text, tabId: tabId });
+    if (chromeApi.action.setBadgeBackgroundColor) {
+      chromeApi.action.setBadgeBackgroundColor({ color: view.color, tabId: tabId });
+    }
+    if (chromeApi.action.setTitle) {
+      chromeApi.action.setTitle({
+        title: view.text ? "AI Lens " + view.text : "AI Lens",
+        tabId: tabId,
+      });
+    }
+  }
+
+  const STORED_KEYS = [
+    "mode",
+    "endpoint",
+    "token",
+    "model",
+    "llmEndpoint",
+    "llmModel",
+    "llmToken",
+    "scorerEndpoint",
+    "scorerToken",
+    "autoScan",
+  ];
+
+  function readStored(chromeApi) {
     return new Promise((resolve) => {
-      chromeApi.storage.local.get(
-        ["mode", "endpoint", "token", "model", "llmEndpoint", "llmModel", "llmToken", "scorerEndpoint", "scorerToken"],
-        (stored) => {
-          const popup = settingsApi();
-          resolve(popup.activeFields(popup.readSettings(stored)));
-        }
-      );
+      chromeApi.storage.local.get(STORED_KEYS, (stored) => resolve(stored || {}));
+    });
+  }
+
+  function readConfig(chromeApi) {
+    return readStored(chromeApi).then((stored) => {
+      const popup = settingsApi();
+      return popup.activeFields(popup.readSettings(stored));
+    });
+  }
+
+  function autoScanState(chromeApi) {
+    return readStored(chromeApi).then((stored) => {
+      return { enabled: settingsApi().autoEnabled(stored) };
+    });
+  }
+
+  function broadcastAuto(chromeApi, enabled) {
+    if (!chromeApi.tabs || !chromeApi.tabs.query) return;
+    chromeApi.tabs.query({ url: ["http://*/*", "https://*/*"] }, (tabs) => {
+      (tabs || []).forEach((tab) => {
+        if (!tab || tab.id === undefined) return;
+        chromeApi.tabs.sendMessage(tab.id, { type: "auto-scan", enabled: enabled }, () => {
+          if (chromeApi.runtime && chromeApi.runtime.lastError) return;
+        });
+      });
     });
   }
 
@@ -84,7 +136,23 @@ if (typeof importScripts === "function") {
         );
         return true;
       }
+      if (message.type === "auto-scan-state") {
+        autoScanState(chromeApi).then((state) => sendResponse(state));
+        return true;
+      }
+      if (message.type === "page-badge") {
+        const tabId = _sender && _sender.tab ? _sender.tab.id : undefined;
+        showPageBadge(chromeApi, tabId, message.percent);
+      }
     });
+    if (chromeApi.storage && chromeApi.storage.onChanged) {
+      chromeApi.storage.onChanged.addListener((changes, area) => {
+        if (area !== "local") return;
+        const relevant = Object.keys(changes).some((key) => STORED_KEYS.includes(key));
+        if (!relevant) return;
+        autoScanState(chromeApi).then((state) => broadcastAuto(chromeApi, state.enabled));
+      });
+    }
   }
 
   return {

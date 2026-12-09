@@ -23,6 +23,7 @@
     "llmToken",
     "scorerEndpoint",
     "scorerToken",
+    "autoScan",
   ];
 
   function chatPayload(text, model) {
@@ -65,9 +66,11 @@
 
   function readSettings(stored) {
     const data = stored || {};
+    const autoScan = data.autoScan !== false;
     if (data.mode === LLM || data.mode === SCORER) {
       return {
         mode: data.mode,
+        autoScan: autoScan,
         llmEndpoint: data.llmEndpoint || "",
         llmModel: data.llmModel || "",
         llmToken: data.llmToken || "",
@@ -77,12 +80,20 @@
     }
     return {
       mode: LLM,
+      autoScan: autoScan,
       llmEndpoint: data.endpoint || "",
       llmModel: data.model || "",
       llmToken: data.token || "",
       scorerEndpoint: "",
       scorerToken: "",
     };
+  }
+
+  function autoEnabled(stored) {
+    const data = stored || {};
+    if (data.autoScan === false) return false;
+    const endpoint = activeFields(readSettings(data)).endpoint;
+    return Boolean(String(endpoint || "").trim());
   }
 
   function activeFields(settings) {
@@ -110,6 +121,7 @@
       llmToken: settings.llmToken,
       scorerEndpoint: settings.scorerEndpoint,
       scorerToken: settings.scorerToken,
+      autoScan: settings.autoScan !== false,
     };
   }
 
@@ -175,6 +187,7 @@
     const resultNode = document.getElementById("result");
     const modelRow = document.getElementById("model-row");
     const helpNode = document.getElementById("mode-help");
+    const autoBox = document.getElementById("auto-scan");
     let settings = readSettings({});
 
     function paint() {
@@ -184,6 +197,7 @@
       if (modelInput) modelInput.value = active.model;
       if (modelRow) modelRow.hidden = settings.mode === SCORER;
       if (helpNode) helpNode.textContent = settings.mode === SCORER ? SCORER_HELP : LLM_HELP;
+      if (autoBox) autoBox.checked = settings.autoScan !== false;
       document.querySelectorAll('input[name="mode"]').forEach((radio) => {
         radio.checked = radio.value === settings.mode;
       });
@@ -219,6 +233,14 @@
         chromeApi.storage.local.set(toStored(settings));
       });
     });
+
+    if (autoBox) {
+      autoBox.addEventListener("change", () => {
+        capture();
+        settings.autoScan = autoBox.checked;
+        chromeApi.storage.local.set(toStored(settings));
+      });
+    }
 
     document.getElementById("score-passage").addEventListener("click", () => {
       const text = passageInput.value;
@@ -261,6 +283,7 @@
     scoreThisPage: scoreThisPage,
     readSettings: readSettings,
     activeFields: activeFields,
+    autoEnabled: autoEnabled,
     LLM_HELP: LLM_HELP,
     SCORER_HELP: SCORER_HELP,
   };
