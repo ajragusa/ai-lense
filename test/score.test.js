@@ -2,7 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { interpret } = require("../src/score.js");
+const { interpret, interpretList } = require("../src/score.js");
 const cases = require("../fixtures/responses/cases.json");
 
 const expected = [
@@ -52,6 +52,21 @@ test("payload.probability of 0.25", () => {
   const result = interpret(200, JSON.stringify({ probability: "0.25" }));
   assert.equal(result.kind, "score");
   assert.equal(result.ai, 0.25);
+});
+
+test("a chat reply can score every passage in one list", () => {
+  const body = JSON.stringify({
+    choices: [{ message: { content: "```json\n{\"scores\":[0.2, 0.81]}\n```" } }],
+  });
+  const scores = interpretList(200, body, 2);
+  assert.equal(scores[0].ai, 0.2);
+  assert.equal(scores[1].ai, 0.81);
+  const bare = interpretList(200, JSON.stringify([0.1, 0.4]), 2);
+  assert.equal(bare[0].ai, 0.1);
+  assert.equal(bare[1].ai, 0.4);
+  assert.equal(interpretList(200, JSON.stringify({ ai: 0.5 }), 2), null);
+  assert.equal(interpretList(200, JSON.stringify({ scores: [0.2] }), 2), null);
+  assert.equal(interpretList(500, "", 2), null);
 });
 
 test("a body with only the short-passage reason has no ai", () => {
