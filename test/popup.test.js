@@ -6,17 +6,20 @@ const fs = require("fs");
 const http = require("http");
 const path = require("path");
 const { JSDOM } = require("jsdom");
+const vm = require("node:vm");
 const {
   buildScoreRequest,
   formatResult,
   showResult,
   bindPopup,
+  scoreThisPage,
   readSettings,
   autoEnabled,
   LLM_HELP,
   SCORER_HELP,
 } = require("../src/popup.js");
 const { handleScoreText, listen: listenWorker } = require("../src/background.js");
+const listenForScore = listenWorker;
 
 const PASSAGE = "The council met on Tuesday.";
 
@@ -363,6 +366,222 @@ async function workerP95(stored) {
   samples.sort((a, b) => a - b);
   return samples[Math.floor(samples.length * 0.95)];
 }
+
+function pageChrome(ready) {
+  const calls = [];
+  return {
+    calls,
+    chromeApi: {
+      scripting: {
+        executeScript(details) {
+          calls.push(details);
+          if (details.func) return Promise.resolve([{ result: ready }]);
+          return Promise.resolve([]);
+        },
+        insertCSS(details) {
+          calls.push(details);
+          return Promise.resolve();
+        },
+      },
+      tabs: {
+        sendMessage(tabId, message) {
+          calls.push({ tabId, message });
+          return Promise.resolve({ passages: 2 });
+        },
+      },
+    },
+  };
+}
+
+test("score this page injects the content script when the tab has none", async () => {
+  const { calls, chromeApi } = pageChrome(false);
+  const outcome = await scoreThisPage(chromeApi, { id: 7, url: "https://example.com/story" });
+  assert.equal(outcome, null);
+  assert.equal(typeof calls[0].func, "function");
+  assert.equal(calls[0].func(), false);
+  assert.deepEqual(calls[1].files, ["src/extract.js", "src/marks.js", "src/content.js"]);
+  assert.equal(calls[1].target.tabId, 7);
+  assert.deepEqual(calls[2].files, ["src/overlay.css"]);
+  assert.equal(calls[2].target.tabId, 7);
+  assert.deepEqual(calls[3], { tabId: 7, message: { type: "scan" } });
+});
+
+test("score this page leaves an already injected tab alone", async () => {
+  const { calls, chromeApi } = pageChrome(true);
+  const outcome = await scoreThisPage(chromeApi, { id: 7, url: "http://127.0.0.1:8000/article.html" });
+  assert.equal(outcome, null);
+  assert.equal(calls.length, 2);
+  assert.equal(typeof calls[0].func, "function");
+  assert.equal(Object.hasOwn(calls[1], "message"), true);
+});
+
+test("score this page reports an empty article and a page it cannot script", async () => {
+  const { chromeApi } = pageChrome(true);
+  chromeApi.tabs.sendMessage = () => Promise.resolve({ passages: 0 });
+  const empty = await scoreThisPage(chromeApi, { id: 7, url: "https://example.com/" });
+  assert.equal(empty.reason, "no passages");
+
+  let sent = false;
+  const blocked = await scoreThisPage({
+    tabs: {
+      sendMessage() { sent = true; return Promise.resolve({ passages: 1 }); },
+    },
+  }, { id: 1, url: "chrome://newtab/" });
+  assert.equal(blocked.reason, "this page cannot be scored");
+  assert.equal(sent, false);
+
+  const missing = await scoreThisPage({
+    scripting: {
+      executeScript(details) {
+        if (details.func) return Promise.resolve([{ result: false }]);
+        return Promise.resolve([]);
+      },
+      insertCSS() { return Promise.resolve(); },
+    },
+    tabs: {
+      sendMessage() {
+        return Promise.reject(new Error("Could not establish connection. Receiving end does not exist."));
+      },
+    },
+  }, { id: 7, url: "https://example.com/" });
+  assert.equal(missing.reason, "this page cannot be scored");
+});
+
+test("Score this page scans the active tab and shows a page it cannot score", async () => {
+  const stored = {};
+  const chromeApi = memoryChrome(stored);
+  const sent = [];
+  let releaseScan;
+  const scanGate = new Promise((resolve) => { releaseScan = resolve; });
+  let tab = { id: 4, url: "https://example.com/" };
+  chromeApi.tabs = {
+    query(_query, callback) { callback([tab]); },
+    sendMessage(tabId, message) {
+      sent.push({ tabId, message });
+      return scanGate.then(() => ({ passages: 3 }));
+    },
+  };
+  chromeApi.scripting = {
+    executeScript(details) {
+      if (details.func) return Promise.resolve([{ result: true }]);
+      return Promise.resolve([]);
+    },
+    insertCSS() { return Promise.resolve(); },
+  };
+  const dom = popupDom();
+  const document = dom.window.document;
+  bindPopup(document, chromeApi);
+  const button = document.getElementById("score-page");
+  button.click();
+  button.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent, [{ tabId: 4, message: { type: "scan" } }]);
+  releaseScan();
+  await scanGate;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(document.getElementById("result").textContent, "");
+
+  tab = { id: 5, url: "chrome://extensions/" };
+  button.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(document.getElementById("result").textContent, "this page cannot be scored");
+  assert.equal(sent.length, 1);
+});
+
+test("content script registers one scan listener", async () => {
+  const listeners = [];
+  const painted = [];
+  let outbound = null;
+  const code = fs.readFileSync(path.join(__dirname, "..", "src", "content.js"), "utf8");
+  const context = {
+    chrome: {
+      runtime: {
+        onMessage: { addListener(fn) { listeners.push(fn); } },
+        sendMessage(message) {
+          outbound = message;
+          return Promise.resolve([{ kind: "score", ai: 0.2 }]);
+        },
+      },
+    },
+    document: {},
+    AILens: {
+      collect() { return [{ id: "block-0", text: "Hello from the article body.", node: {} }]; },
+      paintMarks(_document, passages, results) { painted.push({ passages, results }); },
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(code, context);
+  vm.runInContext(code, context);
+  assert.equal(listeners.length, 1);
+  assert.equal(context.AILens.scanBound, true);
+  let replied = null;
+  const keep = listeners[0]({ type: "scan" }, {}, (response) => { replied = response; });
+  assert.equal(keep, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(outbound.type, "score-passages");
+  assert.equal(outbound.texts[0], "Hello from the article body.");
+  assert.equal(replied.passages, 1);
+  assert.equal(painted[0].results[0].ai, 0.2);
+
+  context.chrome.runtime.sendMessage = () => Promise.reject(new Error("Could not establish connection. Receiving end does not exist."));
+  let failedReply = null;
+  listeners[0]({ type: "scan" }, {}, (response) => { failedReply = response; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(failedReply.passages, 1);
+  assert.equal(painted[1].results[0].kind, "unavailable");
+  assert.equal(Object.hasOwn(painted[1].results[0], "ai"), false);
+});
+
+test("a handler rejection still answers the page", async () => {
+  let listener;
+  const chromeApi = {
+    storage: {
+      local: {
+        get() { throw new Error("storage down"); },
+      },
+    },
+    runtime: {
+      onMessage: { addListener(fn) { listener = fn; } },
+    },
+  };
+  listenForScore(chromeApi, fetch);
+  let replied = null;
+  const keep = listener({ type: "score-passages", texts: ["alpha passage"] }, {}, (results) => {
+    replied = results;
+  });
+  assert.equal(keep, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(replied.length, 1);
+  assert.equal(replied[0].kind, "unavailable");
+  assert.equal(Object.hasOwn(replied[0], "ai"), false);
+});
+
+test("a rejected page score still answers the popup", async () => {
+  let listener;
+  const chromeApi = {
+    storage: {
+      local: {
+        get(_keys, callback) {
+          callback({ mode: "llm", llmEndpoint: "http://127.0.0.1:9/score", llmToken: "", llmModel: "" });
+        },
+      },
+    },
+    runtime: {
+      onMessage: { addListener(fn) { listener = fn; } },
+    },
+  };
+  listenForScore(chromeApi, () => Promise.reject(new Error("connect ECONNREFUSED")));
+  let replied = null;
+  const keep = listener({ type: "score-passages", texts: ["alpha passage", "beta passage"] }, {}, (results) => {
+    replied = results;
+  });
+  assert.equal(keep, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(replied.length, 2);
+  assert.equal(replied[0].kind, "unavailable");
+  assert.equal(replied[1].kind, "unavailable");
+  assert.equal(Object.hasOwn(replied[0], "ai"), false);
+});
 
 test("worker p95 against a local mock stays under 50 ms in each mode", async () => {
   const server = await listen((req, res) => {

@@ -129,6 +129,55 @@
     'The extension sends a chat prompt and reads {"ai": ...} from the reply. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL.';
   const SCORER_HELP =
     "You run a program that receives the passage and returns the number. Use this when the score comes from token probabilities or a classifier, which a chat call does not return.";
+  const CONTENT_FILES = ["src/extract.js", "src/marks.js", "src/content.js"];
+  const CONTENT_CSS = ["src/overlay.css"];
+
+  function httpPage(url) {
+    return typeof url === "string" && /^https?:\/\//i.test(url);
+  }
+
+  function cannotScore() {
+    return { kind: "reason", reason: "this page cannot be scored" };
+  }
+
+  function frameResult(value) {
+    if (Array.isArray(value) && value[0] && Object.hasOwn(value[0], "result")) return value[0].result;
+    return value;
+  }
+
+  async function ensureContent(chromeApi, tabId) {
+    const probed = await chromeApi.scripting.executeScript({
+      target: { tabId: tabId },
+      func: () => Boolean(globalThis.AILens && globalThis.AILens.scanBound),
+    });
+    if (frameResult(probed) === true) return;
+    await chromeApi.scripting.executeScript({
+      target: { tabId: tabId },
+      files: CONTENT_FILES,
+    });
+    await chromeApi.scripting.insertCSS({
+      target: { tabId: tabId },
+      files: CONTENT_CSS,
+    });
+  }
+
+  function sendScan(chromeApi, tabId) {
+    const result = chromeApi.tabs.sendMessage(tabId, { type: "scan" });
+    if (result && typeof result.then === "function") return result;
+    return Promise.resolve(result);
+  }
+
+  async function scoreThisPage(chromeApi, tab) {
+    if (!tab || tab.id == null || (tab.url && !httpPage(tab.url))) return cannotScore();
+    try {
+      if (chromeApi.scripting) await ensureContent(chromeApi, tab.id);
+      const response = await sendScan(chromeApi, tab.id);
+      if (response && response.passages === 0) return { kind: "reason", reason: "no passages" };
+      return null;
+    } catch (error) {
+      return cannotScore();
+    }
+  }
 
   function bindPopup(document, chromeApi) {
     const endpointInput = document.getElementById("endpoint");
@@ -204,11 +253,22 @@
 
     const pageButton = document.getElementById("score-page");
     if (pageButton && chromeApi.tabs) {
+      let scanInFlight = false;
       pageButton.addEventListener("click", () => {
+        if (scanInFlight) return;
+        scanInFlight = true;
         persist(() => {
           chromeApi.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-            if (!tabs[0]) return;
-            chromeApi.tabs.sendMessage(tabs[0].id, { type: "scan" });
+            const tab = tabs && tabs[0];
+            scoreThisPage(chromeApi, tab).then((outcome) => {
+              if (outcome) showResult(resultNode, outcome);
+              else {
+                resultNode.textContent = "";
+                resultNode.style.color = "";
+              }
+            }).finally(() => {
+              scanInFlight = false;
+            });
           });
         });
       });
@@ -220,6 +280,7 @@
     formatResult: formatResult,
     showResult: showResult,
     bindPopup: bindPopup,
+    scoreThisPage: scoreThisPage,
     readSettings: readSettings,
     activeFields: activeFields,
     autoEnabled: autoEnabled,

@@ -1,68 +1,160 @@
 "use strict";
 
-const seen = new Map();
-let stopWatch = null;
-let armed = false;
+(function () {
+  const lens = globalThis.AILens || (globalThis.AILens = {});
+  if (lens.scanBound) return;
+  lens.scanBound = true;
 
-const kick = globalThis.AILens.createScanQueue((force, finish) => {
-  if (!force && (!armed || document.visibilityState !== "visible")) {
-    finish();
-    return;
+  const seen = new Map();
+  let stopWatch = null;
+  let armed = false;
+  let running = false;
+  let queued = false;
+  let queuedForce = false;
+
+  function paint(passages, results) {
+    const rows = results || [];
+    if (typeof lens.paintLikely === "function") lens.paintLikely(document, passages, rows);
+    else if (typeof lens.paintMarks === "function") lens.paintMarks(document, passages, rows);
   }
-  const passages = globalThis.AILens.collect(document);
-  globalThis.AILens.pruneMarks(document, seen);
-  const batch = force ? passages : globalThis.AILens.freshPassages(passages, seen);
-  if (batch.length === 0) {
-    finish();
-    return;
+
+  function unavailable(passages) {
+    return passages.map(() => ({ kind: "unavailable" }));
   }
-  for (const passage of batch) {
-    if (passage.node) seen.set(passage.node, passage.text);
+
+  function remember(passages) {
+    for (const passage of passages) {
+      if (passage.node) seen.set(passage.node, passage.text);
+    }
   }
-  chrome.runtime.sendMessage({ type: "score-passages", texts: batch.map((passage) => passage.text) }, (results) => {
-    if (force || armed) globalThis.AILens.paintLikely(document, batch, results || []);
-    finish();
+
+  function collectPassages() {
+    return lens.collect(document) || [];
+  }
+
+  function finishQueue() {
+    running = false;
+    if (!queued) return;
+    const next = queuedForce;
+    queued = false;
+    queuedForce = false;
+    kick(next);
+  }
+
+  function kick(force) {
+    if (running) {
+      queued = true;
+      if (force) queuedForce = true;
+      return;
+    }
+    if (!force && (!armed || document.visibilityState !== "visible")) return;
+    let passages = [];
+    try {
+      passages = collectPassages();
+    } catch (error) {
+      return;
+    }
+    if (typeof lens.pruneMarks === "function") lens.pruneMarks(document, seen);
+    const batch = force || typeof lens.freshPassages !== "function"
+      ? passages
+      : lens.freshPassages(passages, seen);
+    if (batch.length === 0) return;
+    running = true;
+    remember(batch);
+    const texts = batch.map((passage) => passage.text);
+    const apply = (results) => {
+      try {
+        if (force || armed) paint(batch, results);
+      } finally {
+        finishQueue();
+      }
+    };
+    let pending;
+    try {
+      pending = chrome.runtime.sendMessage({ type: "score-passages", texts: texts });
+    } catch (error) {
+      apply(unavailable(batch));
+      return;
+    }
+    Promise.resolve(pending).then(
+      (results) => apply(results || []),
+      () => apply(unavailable(batch))
+    );
+  }
+
+  function onVisible() {
+    if (document.visibilityState === "visible") kick(false);
+  }
+
+  function arm() {
+    armed = true;
+    seen.clear();
+    if (typeof lens.clearMarks === "function") lens.clearMarks(document);
+    if (!stopWatch && typeof lens.watchPassages === "function") {
+      stopWatch = lens.watchPassages(document, () => kick(false));
+      document.addEventListener("visibilitychange", onVisible);
+    }
+    if (document.visibilityState === "visible") kick(false);
+  }
+
+  function disarm() {
+    armed = false;
+    if (stopWatch) {
+      stopWatch();
+      stopWatch = null;
+    }
+    document.removeEventListener("visibilitychange", onVisible);
+    if (typeof lens.clearMarks === "function") lens.clearMarks(document);
+    seen.clear();
+  }
+
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (!message) return;
+    if (message.type === "scan") {
+      let passages = [];
+      try {
+        passages = collectPassages();
+      } catch (error) {
+        sendResponse({ passages: 0 });
+        return;
+      }
+      const texts = passages.map((passage) => passage.text);
+      const finish = (results) => {
+        try {
+          paint(passages, results);
+        } finally {
+          sendResponse({ passages: passages.length });
+        }
+      };
+      remember(passages);
+      let pending;
+      try {
+        pending = chrome.runtime.sendMessage({ type: "score-passages", texts: texts });
+      } catch (error) {
+        finish(unavailable(passages));
+        return;
+      }
+      Promise.resolve(pending).then(
+        (results) => finish(results || []),
+        () => finish(unavailable(passages))
+      );
+      return true;
+    }
+    if (message.type === "auto-scan") {
+      if (message.enabled) arm();
+      else disarm();
+    }
   });
-});
 
-function onVisible() {
-  if (document.visibilityState === "visible") kick(false);
-}
-
-function arm() {
-  armed = true;
-  seen.clear();
-  globalThis.AILens.clearMarks(document);
-  if (!stopWatch) {
-    stopWatch = globalThis.AILens.watchPassages(document, () => kick(false));
-    document.addEventListener("visibilitychange", onVisible);
+  let pendingState = null;
+  try {
+    pendingState = chrome.runtime.sendMessage({ type: "auto-scan-state" });
+  } catch (error) {
+    pendingState = null;
   }
-  if (document.visibilityState === "visible") kick(false);
-}
-
-function disarm() {
-  armed = false;
-  if (stopWatch) {
-    stopWatch();
-    stopWatch = null;
+  if (pendingState && typeof pendingState.then === "function") {
+    pendingState.then((state) => {
+      if (state && state.enabled) arm();
+    }, () => {});
   }
-  document.removeEventListener("visibilitychange", onVisible);
-  globalThis.AILens.clearMarks(document);
-  seen.clear();
-}
-
-chrome.runtime.onMessage.addListener((message) => {
-  if (!message) return;
-  if (message.type === "scan") {
-    kick(true);
-    return;
-  }
-  if (message.type === "auto-scan") {
-    if (message.enabled) arm();
-    else disarm();
-  }
-});
-
-chrome.runtime.sendMessage({ type: "auto-scan-state" }, (state) => {
-  if (state && state.enabled) arm();
-});
+})();
