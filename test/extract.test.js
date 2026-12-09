@@ -45,6 +45,17 @@ test("article fixture keeps the lead and drops chrome", () => {
   assert.equal(passages.length, 2);
 });
 
+test("a page without an article still scores its paragraphs", () => {
+  const document = new JSDOM(`<!doctype html><body>
+    <header><p>A header line that is long enough to be a passage and must be skipped.</p></header>
+    <p>The council met on Tuesday and approved the budget in a short public session.</p>
+    <footer><p>A footer line that is long enough to be a passage and must be skipped.</p></footer>
+  </body>`).window.document;
+  const passages = extract(document);
+  assert.equal(passages.length, 1);
+  assert.equal(passages[0].text.startsWith("The council met"), true);
+});
+
 test("article extract stays under 100 ms", () => {
   const html = fs.readFileSync(path.join(pages, "article.html"), "utf8");
   const started = performance.now();

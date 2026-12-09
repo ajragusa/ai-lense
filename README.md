@@ -22,7 +22,9 @@ npm test
 5. Choose **Your LLM** or **Custom Scorer**.
 6. Paste a passage and press **Score passage**, or press **Score this page** on an http or https tab.
 
-With a URL saved, a visible page is scanned on its own, including passages that show up later. A passage that scores 0.7 or above is highlighted in red and gets a side chip. Other passages are left unmarked. A corner badge and the extension icon show what share of the scored text is at 0.7 or above. Uncheck **Scan pages automatically** to stop that. **Score this page** still scores the tab once. A hidden tab waits until you open it. The same passage text is not sent twice.
+With a URL saved, a visible page is scanned on its own, including passages that show up later. A passage that scores 0.7 or above is highlighted in red and gets a side chip. Other passages are left unmarked. A corner badge and the extension icon show what share of the scored text is at 0.7 or above. Uncheck **Scan pages automatically** to stop that. **Score this page** still scores the tab once and prints that share in the popup. A hidden tab waits until you open it. The same passage text is not sent twice.
+
+The score request is sent by the extension service worker, so it does not appear in the page's network panel. On `chrome://extensions`, click the AI Lens service worker and use that network panel.
 
 **Your LLM** is the default. Set the chat-completions URL. Fill in **Model** only when the server requires a name. The extension sends a chat prompt and reads `{"ai": ...}` from the reply. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL. The body is `messages`. The system message asks for JSON `{"ai": <number from 0 through 1>}`. The passage is the user message. `model` is included only when that field is non-empty.
 

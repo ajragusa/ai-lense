@@ -74,6 +74,53 @@
     return lens.collect(document) || [];
   }
 
+  function askScores(texts) {
+    return new Promise((resolve) => {
+      let settled = false;
+      let callbackDone = false;
+      const finish = (results) => {
+        if (settled) return;
+        if (!Array.isArray(results)) return;
+        settled = true;
+        resolve(results);
+      };
+      const fail = () => {
+        if (settled) return;
+        settled = true;
+        resolve(null);
+      };
+      try {
+        const pending = chrome.runtime.sendMessage({ type: "score-passages", texts: texts }, (results) => {
+          callbackDone = true;
+          if (chrome.runtime.lastError) fail();
+          else finish(results);
+          if (!settled) fail();
+        });
+        if (pending && typeof pending.then === "function") {
+          pending.then((results) => {
+            if (Array.isArray(results)) finish(results);
+            else if (callbackDone) fail();
+          }, () => {
+            if (!callbackDone) fail();
+          });
+        }
+      } catch (error) {
+        fail();
+      }
+    });
+  }
+
+  function describe(passages, results) {
+    rememberScores(passages, results);
+    const share = currentShare();
+    const response = { passages: passages.length, percent: share.percent };
+    if (share.percent == null && results.length > 0 && results.every((row) => !row || row.kind !== "score")) {
+      const failed = results.find((row) => row && row.reason);
+      if (failed) response.reason = failed.reason;
+    }
+    return response;
+  }
+
   function finishQueue() {
     running = false;
     if (!queued) return;
@@ -108,27 +155,18 @@
     remember(batch);
     const texts = batch.map((passage) => passage.text);
     const apply = (results) => {
+      const rows = Array.isArray(results) ? results : unavailable(batch);
       try {
         if (force || armed) {
-          paint(batch, results);
-          rememberScores(batch, results);
+          paint(batch, rows);
+          rememberScores(batch, rows);
         }
       } finally {
         if (force || armed) publish();
         finishQueue();
       }
     };
-    let pending;
-    try {
-      pending = chrome.runtime.sendMessage({ type: "score-passages", texts: texts });
-    } catch (error) {
-      apply(unavailable(batch));
-      return;
-    }
-    Promise.resolve(pending).then(
-      (results) => apply(results || []),
-      () => apply(unavailable(batch))
-    );
+    askScores(texts).then(apply);
   }
 
   function onVisible() {
@@ -172,29 +210,24 @@
         return;
       }
       const texts = passages.map((passage) => passage.text);
-      const finish = (results) => {
-        try {
-          paint(passages, results);
-          rememberScores(passages, results);
-        } finally {
-          try {
-            publish();
-          } catch (error) {}
-          sendResponse({ passages: passages.length });
-        }
-      };
-      remember(passages);
-      let pending;
-      try {
-        pending = chrome.runtime.sendMessage({ type: "score-passages", texts: texts });
-      } catch (error) {
-        finish(unavailable(passages));
+      if (texts.length === 0) {
+        sendResponse({ passages: 0 });
         return;
       }
-      Promise.resolve(pending).then(
-        (results) => finish(results || []),
-        () => finish(unavailable(passages))
-      );
+      const finish = (results) => {
+        const rows = Array.isArray(results) ? results : unavailable(passages);
+        let response = { passages: passages.length };
+        try {
+          paint(passages, rows);
+          response = describe(passages, rows);
+          publish();
+        } catch (error) {
+          response = { passages: passages.length };
+        }
+        sendResponse(response);
+      };
+      remember(passages);
+      askScores(texts).then(finish);
       return true;
     }
     if (message.type === "auto-scan") {
