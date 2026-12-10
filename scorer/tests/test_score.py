@@ -31,6 +31,7 @@ from scorer.mesmer_speed import (
     install_fp32_linear,
     prefer_fp32,
     prepare_mesmer,
+    read_meminfo,
     room_to_expand,
 )
 from scorer.server import MAX_BODY, _mesmer_requested, _score_many, _worker_settings, build_app
@@ -515,6 +516,80 @@ class MesmerSpeedTests(unittest.TestCase):
         margin = 512 * 1024 * 1024
         self.assertTrue(room_to_expand(1000, 1000 + margin))
         self.assertFalse(room_to_expand(1000, 1000 + margin - 1))
+
+    def test_reclaimable_cache_counts_as_room_to_expand(self):
+        info = read_meminfo("MemFree:           100 kB\nMemAvailable:     8000000 kB\n")
+        self.assertEqual(info["MemFree"], 100 * 1024)
+        self.assertEqual(info["MemAvailable"], 8000000 * 1024)
+        self.assertFalse(room_to_expand(1000, info["MemFree"]))
+        self.assertTrue(room_to_expand(1000, info["MemAvailable"]))
+
+    def test_compiled_recurrence_falls_back_to_the_eager_kernel(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch is not installed")
+
+        import scorer.mesmer_speed as speed
+
+        class Kernel:
+            def __init__(self):
+                self.calls = 0
+
+            def delta(self, *args, **kwargs):
+                self.calls += 1
+                return ("eager", None)
+
+        class Layer:
+            def __init__(self, kernel):
+                self.mixer = type("Mixer", (), {})()
+                self.mixer.k = kernel
+
+        class Backbone(torch.nn.Module):
+            def __init__(self, layer):
+                super().__init__()
+                self.layers = [layer]
+
+        class Detector:
+            def __init__(self):
+                self.device = "cpu"
+                self.kernels = "torch"
+                self.kernel = Kernel()
+                self.backbone = Backbone(Layer(self.kernel))
+                self.calls = []
+
+            def predict(self, texts):
+                self.backbone.layers[0].mixer.k.delta(torch.zeros(1, 2))
+                self.calls.append(list(texts))
+
+        module = sys.modules.get("mesmer_detector")
+        fake = type(sys)("mesmer_detector")
+        fake.torch_chunk_gated_delta_rule = lambda *args, **kwargs: None
+        sys.modules["mesmer_detector"] = fake
+        detector = Detector()
+        original_compile = torch.compile
+
+        def fail_compile(fn, *args, **kwargs):
+            def compiled(*call_args, **call_kwargs):
+                raise RuntimeError("compile failed")
+
+            return compiled
+
+        torch.compile = fail_compile
+        try:
+            threads, frozen = speed.prepare_mesmer(detector, int8=False)
+        finally:
+            torch.compile = original_compile
+            if module is None:
+                sys.modules.pop("mesmer_detector", None)
+            else:
+                sys.modules["mesmer_detector"] = module
+        self.assertGreaterEqual(threads, 1)
+        self.assertEqual(frozen, 0)
+        self.assertFalse(detector.fast_delta)
+        self.assertEqual(detector.calls, [[WARMUP_TEXT]])
+        self.assertEqual(detector.kernel.calls, 1)
+        self.assertEqual(detector.kernel.delta(torch.zeros(1)), ("eager", None))
 
     def test_fp32_is_chosen_only_when_it_is_clearly_faster(self):
         self.assertTrue(prefer_fp32(1.6, 1.0))
