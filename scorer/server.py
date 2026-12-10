@@ -3,19 +3,20 @@ import logging
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from scorer.curvature import ai_from_raw
 from scorer.forward import ContextTooLong
 from scorer.gate import PassGate
 
-MAX_BODY = 64 * 1024
+MAX_BODY = 1024 * 1024
 SHORT_TOKENS = 100
 logger = logging.getLogger("ai-lens-scorer")
 
 
 class ScoreOutcome:
-    def __init__(self, status, payload, result_name, token_count, ai, raw, forward_ms):
+    def __init__(self, status, payload, result_name, token_count, ai, raw, forward_ms, recorded=False):
         self.status = status
         self.payload = payload
         self.result_name = result_name
@@ -23,6 +24,7 @@ class ScoreOutcome:
         self.ai = ai
         self.raw = raw
         self.forward_ms = forward_ms
+        self.recorded = recorded
 
 
 def decide(text, forward):
@@ -132,21 +134,88 @@ def _write(handler, status, payload):
         return
 
 
-def _finish(app, parent, outcome, started):
-    parent.set_attribute("result", outcome.result_name)
-    parent.set_attribute("model", app.model_name)
-    parent.set_attribute("token_count", 0 if outcome.token_count is None else outcome.token_count)
+def _annotate(span, app, outcome):
+    span.set_attribute("result", outcome.result_name)
+    span.set_attribute("model", app.model_name)
+    span.set_attribute("token_count", 0 if outcome.token_count is None else outcome.token_count)
     if outcome.ai is not None:
-        parent.set_attribute("ai", outcome.ai)
+        span.set_attribute("ai", outcome.ai)
     if outcome.raw is not None:
-        parent.set_attribute("raw", outcome.raw)
+        span.set_attribute("raw", outcome.raw)
+
+
+def _record(app, outcome, started):
     app.metrics.record(
         outcome.result_name,
         outcome.ai,
         (time.perf_counter() - started) * 1000,
         outcome.forward_ms,
     )
+
+
+def _finish(app, parent, outcome, started):
+    _annotate(parent, app, outcome)
+    if not outcome.recorded:
+        _record(app, outcome, started)
     logger.info("result=%s status=%s", outcome.result_name, outcome.status)
+
+
+def _passages(body):
+    if not isinstance(body, dict):
+        raise TypeError("body")
+    if "texts" in body:
+        texts = body["texts"]
+        if not isinstance(texts, list) or len(texts) == 0:
+            raise TypeError("texts")
+        if any(not isinstance(item, str) for item in texts):
+            raise TypeError("texts")
+        return texts
+    text = body["text"]
+    if not isinstance(text, str):
+        raise TypeError("text")
+    return text
+
+
+def _score_one(app, text, record):
+    started = time.perf_counter()
+    with app.tracer.start_as_current_span("forward") as span:
+        try:
+            outcome = decide(text, app.forward)
+        except Exception:
+            logger.error("forward failed")
+            outcome = ScoreOutcome(500, {"reason": "error"}, "error", None, None, None, None)
+        _annotate(span, app, outcome)
+    if record:
+        _record(app, outcome, started)
+    return outcome
+
+
+def _score_many(app, texts):
+    workers = int(getattr(app.forward, "workers", 1) or 1)
+
+    def run(text):
+        return _score_one(app, text, record=True)
+
+    if len(texts) == 1 or workers <= 1:
+        return [run(text) for text in texts]
+    try:
+        from opentelemetry import context as otel_context
+    except ImportError:
+        otel_context = None
+    parent = otel_context.get_current() if otel_context is not None else None
+
+    def bound(text):
+        if otel_context is None:
+            return run(text)
+        token = otel_context.attach(parent)
+        try:
+            return run(text)
+        finally:
+            otel_context.detach(token)
+
+    with ThreadPoolExecutor(max_workers=min(workers, len(texts))) as executor:
+        futures = [executor.submit(bound, text) for text in texts]
+        return [future.result() for future in futures]
 
 
 def make_handler(app):
@@ -178,21 +247,25 @@ def make_handler(app):
                 return ScoreOutcome(401, {"reason": "unauthorized"}, "unauthorized", None, None, None, None)
             raw = self.rfile.read(declared)
             try:
-                body = json.loads(raw.decode("utf-8"))
-                text = body["text"]
-                if not isinstance(text, str):
-                    raise TypeError("text")
+                passages = _passages(json.loads(raw.decode("utf-8")))
             except (json.JSONDecodeError, KeyError, TypeError, UnicodeDecodeError):
                 return ScoreOutcome(400, {"reason": "bad request"}, "error", None, None, None, None)
             if not app.gate.enter():
                 return ScoreOutcome(429, {"reason": "busy"}, "error", None, None, None, None)
             try:
-                with app.tracer.start_as_current_span("forward"):
-                    try:
-                        return decide(text, app.forward)
-                    except Exception:
-                        logger.error("forward failed")
-                        return ScoreOutcome(500, {"reason": "error"}, "error", None, None, None, None)
+                if isinstance(passages, str):
+                    return _score_one(app, passages, record=False)
+                outcomes = _score_many(app, passages)
+                return ScoreOutcome(
+                    200,
+                    [item.payload for item in outcomes],
+                    "bulk",
+                    len(passages),
+                    None,
+                    None,
+                    None,
+                    recorded=True,
+                )
             finally:
                 app.gate.leave()
 
@@ -209,20 +282,38 @@ def build_app(forward, token, model_name, tracer=None, metrics=None):
     )
 
 
+def _worker_settings():
+    cpus = os.cpu_count() or 1
+    raw = os.environ.get("SCORER_WORKERS", "").strip()
+    if raw:
+        try:
+            workers = int(raw)
+        except ValueError:
+            raise SystemExit("SCORER_WORKERS must be a whole number")
+        if workers < 1:
+            raise SystemExit("SCORER_WORKERS must be at least 1")
+    else:
+        workers = max(1, min(4, cpus))
+    threads = max(1, cpus // workers)
+    return workers, threads
+
+
 def main():
     model_path = os.environ.get("MODEL_PATH", "")
     token = os.environ.get("SCORER_TOKEN", "")
     if not model_path:
         raise SystemExit("MODEL_PATH is not set")
     os.environ["OTEL_SERVICE_NAME"] = "ai-lens-scorer"
-    from scorer.forward import LlamaForward
+    from scorer.forward import ForwardPool, LlamaForward
     from scorer.telemetry import build_telemetry
 
-    forward = LlamaForward(model_path)
+    workers, threads = _worker_settings()
+    forwards = [LlamaForward(model_path, n_threads=threads) for _ in range(workers)]
+    forward = forwards[0] if workers == 1 else ForwardPool(forwards)
     tracer, metrics = build_telemetry()
     app = build_app(forward, token, forward.model_name, tracer, metrics)
     server = ThreadingHTTPServer(("0.0.0.0", 8787), make_handler(app))
-    logger.info("listening on 8787 model=%s", forward.model_name)
+    logger.info("listening on 8787 model=%s workers=%s", forward.model_name, workers)
     server.serve_forever()
 
 

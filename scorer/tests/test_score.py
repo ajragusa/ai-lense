@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from scorer.curvature import ai_from_raw, curvature
+from scorer.curvature import ai_from_raw, curvature, curvature_matrix
 from scorer.forward import ContextTooLong, ForwardResult
 from scorer.server import MAX_BODY, build_app
 from scorer.telemetry import build_telemetry
@@ -35,6 +35,38 @@ class FixedForward:
 class LongForward:
     def run(self, text):
         raise ContextTooLong()
+
+
+class MapForward:
+    workers = 1
+
+    def run(self, text):
+        if text == "long passage":
+            raise ContextTooLong()
+        if text == "boom passage":
+            raise RuntimeError("boom")
+        if text == "short passage":
+            return ForwardResult(10, 0.0)
+        return ForwardResult(200, 0.0)
+
+
+class ParallelForward:
+    def __init__(self, workers):
+        self.workers = workers
+        self.peak = 0
+        self._current = 0
+        self._lock = threading.Lock()
+        self.seen = []
+
+    def run(self, text):
+        with self._lock:
+            self._current += 1
+            self.peak = max(self.peak, self._current)
+        time.sleep(0.08 if text == "first" else 0.02)
+        with self._lock:
+            self._current -= 1
+            self.seen.append(text)
+        return ForwardResult(200, 1.0 if text == "first" else 0.0)
 
 
 def stop(server):
@@ -78,6 +110,21 @@ class CurvatureTests(unittest.TestCase):
         self.assertGreater(ai_from_raw(raw), 0.5)
         self.assertLessEqual(ai_from_raw(raw), 1)
 
+    def test_matrix_matches_the_row_sum(self):
+        import numpy as np
+
+        matrix = np.array(
+            [
+                [2.0, 0.5, -1.0, 0.25],
+                [0.0, 3.0, 1.0, -2.0],
+                [-0.5, 0.5, 4.0, 0.0],
+            ],
+            dtype=np.float64,
+        )
+        labels = [0, 3, 2]
+        rows = [(matrix[index].tolist(), labels[index]) for index in range(len(labels))]
+        self.assertAlmostEqual(curvature_matrix(matrix, labels), curvature(rows), places=6)
+
 
 class HttpTests(unittest.TestCase):
     def setUp(self):
@@ -119,7 +166,73 @@ class HttpTests(unittest.TestCase):
         self.assertNotIn("wrong-token", json.dumps(payload))
         self.assertNotIn(PASSAGE, json.dumps(payload))
 
-    def test_body_over_64kib_is_refused(self):
+    def test_texts_come_back_as_one_array(self):
+        self.forward = MapForward()
+        stop(self.server)
+        self.app = build_app(self.forward, TOKEN, "stub.gguf")
+        self.server = self.app.serve("127.0.0.1", 0)
+        self.port = self.server.server_address[1]
+        status, payload = post(
+            self.port,
+            {"texts": ["scored passage", "short passage", "long passage", "boom passage"]},
+        )
+        self.assertEqual(status, 200)
+        self.assertIsInstance(payload, list)
+        self.assertEqual(len(payload), 4)
+        self.assertEqual(payload[0]["ai"], 0.5)
+        self.assertEqual(payload[0]["raw"], 0.0)
+        self.assertEqual(payload[1], {"reason": "not enough to score"})
+        self.assertNotIn("ai", payload[1])
+        self.assertEqual(payload[2], {"reason": "passage exceeds context"})
+        self.assertEqual(payload[3], {"reason": "error"})
+        self.assertEqual(self.app.metrics.requests, 4)
+
+    def test_parallel_passages_keep_request_order(self):
+        forward = ParallelForward(workers=4)
+        stop(self.server)
+        self.server = None
+        app = build_app(forward, TOKEN, "stub.gguf")
+        server = app.serve("127.0.0.1", 0)
+        try:
+            status, payload = post(
+                server.server_address[1],
+                {"texts": ["first", "second", "third", "fourth"]},
+                timeout=5,
+            )
+            self.assertEqual(status, 200)
+            self.assertGreater(forward.peak, 1)
+            self.assertEqual(payload[0]["raw"], 1.0)
+            self.assertEqual([item["raw"] for item in payload[1:]], [0.0, 0.0, 0.0])
+            self.assertEqual(len(forward.seen), 4)
+        finally:
+            stop(server)
+
+    def test_texts_are_not_logged(self):
+        unique = "UNIQUE_BULK_PASSAGE_NOT_IN_LOGS"
+        records = []
+
+        class Grab(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage())
+
+        handler = Grab()
+        logger = logging.getLogger("ai-lens-scorer")
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+        try:
+            post(self.port, {"texts": [unique, PASSAGE]})
+        finally:
+            logger.removeHandler(handler)
+        self.assertTrue(records)
+        self.assertNotIn(unique, "\n".join(records))
+        self.assertNotIn(TOKEN, "\n".join(records))
+
+    def test_empty_texts_is_400(self):
+        status, payload = post(self.port, {"texts": []})
+        self.assertEqual(status, 400)
+        self.assertNotIn("ai", payload)
+
+    def test_body_over_the_limit_is_refused(self):
         blob = b'{"text":"' + (b"a" * (MAX_BODY + 1)) + b'"}'
         status, payload = post(self.port, blob)
         self.assertEqual(status, 413)

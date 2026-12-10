@@ -33,6 +33,30 @@ def curvature(rows):
     return (log_likelihood - mean) / math.sqrt(variance)
 
 
+def curvature_matrix(logits, labels):
+    import numpy as np
+
+    matrix = np.asarray(logits, dtype=np.float64)
+    chosen = np.asarray(labels)
+    if matrix.size == 0 or chosen.size == 0:
+        return 0.0
+    peak = matrix.max(axis=1, keepdims=True)
+    shifted = matrix - peak
+    weights = np.exp(shifted)
+    total = weights.sum(axis=1, keepdims=True)
+    log_probs = shifted - np.log(total)
+    probs = weights / total
+    mean = (probs * log_probs).sum(axis=1)
+    second = (probs * log_probs * log_probs).sum(axis=1)
+    variance = second - mean * mean
+    np.maximum(variance, 0.0, out=variance)
+    total_variance = float(variance.sum())
+    if total_variance <= 0:
+        return 0.0
+    observed = log_probs[np.arange(chosen.shape[0]), chosen].sum()
+    return float((observed - mean.sum()) / math.sqrt(total_variance))
+
+
 def ai_from_raw(raw):
     if raw >= 20:
         return 1.0

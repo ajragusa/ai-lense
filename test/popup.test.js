@@ -10,6 +10,7 @@ const vm = require("node:vm");
 const {
   buildScoreRequest,
   buildBulkScoreRequest,
+  buildScorerBulkRequest,
   formatResult,
   showResult,
   bindPopup,
@@ -58,6 +59,20 @@ test("a bulk chat request lists every passage and keeps the token in the header"
   assert.match(body.messages[0].content, /\{"scores":\[/);
   assert.match(body.messages[1].content, /Passage 1:\nFirst passage here\./);
   assert.match(body.messages[1].content, /Passage 2:\nSecond passage here\./);
+  assert.equal(request.headers.authorization, "Bearer secret-token");
+  assert.equal(request.body.includes("secret-token"), false);
+});
+
+test("custom scorer sends one list and keeps the token in the header", () => {
+  const request = buildScorerBulkRequest(
+    "http://127.0.0.1:9/score",
+    "secret-token",
+    ["First passage here.", "Second passage here."]
+  );
+  const body = JSON.parse(request.body);
+  assert.deepEqual(body, { texts: ["First passage here.", "Second passage here."] });
+  assert.equal(Object.hasOwn(body, "messages"), false);
+  assert.equal(Object.hasOwn(body, "model"), false);
   assert.equal(request.headers.authorization, "Bearer secret-token");
   assert.equal(request.body.includes("secret-token"), false);
 });
@@ -610,6 +625,23 @@ test("Your LLM scores a page in one completion and falls back when the list is m
     req.on("data", (chunk) => { raw += chunk; });
     req.on("end", () => {
       bodies.push(raw);
+      let parsed = null;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        parsed = null;
+      }
+      if (parsed && Array.isArray(parsed.texts)) {
+        res.writeHead(200, { "content-type": "application/json" });
+        if (shape === "object") {
+          res.end(JSON.stringify({ ai: 0.5 }));
+          return;
+        }
+        res.end(JSON.stringify(parsed.texts.map((text) => ({
+          ai: String(text).includes("Second") ? 0.9 : 0.2,
+        }))));
+        return;
+      }
       const count = (raw.match(/Passage \d+:/g) || []).length;
       res.writeHead(200, { "content-type": "application/json" });
       if (count > 1 && shape === "list") {
@@ -670,16 +702,30 @@ test("Your LLM scores a page in one completion and falls back when the list is m
     stored.mode = "scorer";
     stored.scorerEndpoint = endpoint;
     stored.scorerToken = "secret-token";
+    shape = "array";
     const custom = await handleScoreTexts(
       ["First passage here.", "Second passage here."],
       memoryChrome(stored),
       fetch
     );
-    assert.equal(bodies.length, 2);
-    assert.equal(JSON.parse(bodies[0]).text, "First passage here.");
-    assert.equal(JSON.parse(bodies[1]).text, "Second passage here.");
+    assert.equal(bodies.length, 1);
+    assert.deepEqual(JSON.parse(bodies[0]).texts, ["First passage here.", "Second passage here."]);
+    assert.equal(bodies[0].includes("secret-token"), false);
     assert.equal(custom.results[0].ai, 0.2);
     assert.equal(custom.results[1].ai, 0.9);
+
+    bodies.length = 0;
+    shape = "object";
+    const fell = await handleScoreTexts(
+      ["First passage here.", "Second passage here."],
+      memoryChrome(stored),
+      fetch
+    );
+    assert.equal(bodies.length, 3);
+    assert.equal(JSON.parse(bodies[1]).text, "First passage here.");
+    assert.equal(JSON.parse(bodies[2]).text, "Second passage here.");
+    assert.equal(fell.results[0].ai, 0.2);
+    assert.equal(fell.results[1].ai, 0.9);
   } finally {
     server.close();
   }

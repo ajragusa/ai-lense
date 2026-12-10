@@ -64,6 +64,11 @@ test("a chat reply can score every passage in one list", () => {
   const bare = interpretList(200, JSON.stringify([0.1, 0.4]), 2);
   assert.equal(bare[0].ai, 0.1);
   assert.equal(bare[1].ai, 0.4);
+  const mixed = interpretList(200, JSON.stringify([{ ai: 0.2, raw: 1 }, { reason: "not enough to score" }]), 2);
+  assert.equal(mixed[0].kind, "score");
+  assert.equal(mixed[0].ai, 0.2);
+  assert.equal(mixed[1].kind, "reason");
+  assert.equal(mixed[1].reason, "not enough to score");
   assert.equal(interpretList(200, JSON.stringify({ ai: 0.5 }), 2), null);
   assert.equal(interpretList(200, JSON.stringify({ scores: [0.2] }), 2), null);
   assert.equal(interpretList(500, "", 2), null);
