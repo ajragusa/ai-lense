@@ -55,8 +55,13 @@ from scorer.smaug import (
     SmaugForward,
     _chunks,
     _from_pretrained,
+    _probe_int8,
+    _window_units,
     ai_from_smaug,
+    apply_smaug_compute,
+    choose_smaug_compute,
     choose_smaug_device,
+    choose_smaug_runtime,
 )
 from scorer.spans import install
 from scorer.telemetry import build_telemetry, flush, shutdown
@@ -1499,6 +1504,146 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(choose_smaug_device(None, None), "cpu")
         self.assertEqual(choose_smaug_device("", 20 * 1024**3), "cuda")
         self.assertEqual(choose_smaug_device(None, 8 * 1024**3), "cpu")
+
+    def test_smaug_compute_stays_on_bf16_unless_another_kernel_is_clearly_faster(self):
+        samples = (("bf16", 1.0), ("fp32", 0.9), ("int8", 0.5))
+        self.assertEqual(choose_smaug_compute(samples, mem_available=64 * 1024**3), "int8")
+        self.assertEqual(choose_smaug_compute(samples, mem_available=8 * 1024**3), "int8")
+        tight = (("bf16", 1.0), ("fp32", 0.4), ("int8", 0.9))
+        self.assertEqual(choose_smaug_compute(tight, mem_available=8 * 1024**3), "bf16")
+        self.assertEqual(choose_smaug_compute(tight, mem_available=64 * 1024**3), "fp32")
+        close = (("bf16", 1.0), ("fp32", 0.9), ("int8", 0.85))
+        self.assertEqual(choose_smaug_compute(close, mem_available=64 * 1024**3), "bf16")
+        runtime = (
+            ("bf16", 4, 1.0),
+            ("bf16", 8, 0.9),
+            ("fp32", 4, 0.4),
+            ("fp32", 8, 0.5),
+            ("int8", 4, 0.2),
+            ("int8", 8, 0.05),
+        )
+        self.assertEqual(choose_smaug_runtime(runtime, mem_available=64 * 1024**3), ("int8", 8))
+        self.assertEqual(choose_smaug_runtime(runtime, mem_available=8 * 1024**3), ("int8", 8))
+        slow_int8 = (("bf16", 4, 1.0), ("fp32", 4, 0.4), ("int8", 4, 0.95))
+        self.assertEqual(choose_smaug_runtime(slow_int8, mem_available=8 * 1024**3), ("bf16", 4))
+        self.assertEqual(choose_smaug_runtime(slow_int8, mem_available=64 * 1024**3), ("fp32", 4))
+
+    def test_smaug_int8_leaves_the_score_heads_alone(self):
+        import torch
+        from torch import nn
+
+        class Net(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.encoder = nn.Linear(4, 4, bias=False)
+                self.token_head = nn.Linear(4, 3, bias=False)
+                self.window_head = nn.Linear(4, 2, bias=False)
+                self.encoder.weight.data = self.encoder.weight.data.to(torch.bfloat16)
+                self.token_head.weight.data = self.token_head.weight.data.to(torch.bfloat16)
+
+        model = Net()
+        apply_smaug_compute(model, "int8")
+        self.assertIsInstance(model.token_head, nn.Linear)
+        self.assertIsInstance(model.window_head, nn.Linear)
+        self.assertEqual(model.token_head.weight.dtype, torch.float32)
+        self.assertNotIsInstance(model.encoder, nn.Linear)
+        self.assertEqual(model.smaug_compute, "int8")
+        activated = model.encoder(torch.randn(2, 4, dtype=torch.bfloat16))
+        self.assertEqual(tuple(activated.shape), (2, 4))
+        self.assertEqual(activated.dtype, torch.float32)
+        probed = _probe_int8(torch.randn(4, 4))
+        self.assertIn("quantized", type(probed).__module__)
+        self.assertEqual(tuple(probed(torch.randn(2, 4)).shape), (2, 4))
+
+    def test_smaug_page_windows_share_one_forward(self):
+        import types
+
+        import torch
+
+        module = types.ModuleType("fake_detector")
+
+        def norm_text(text):
+            return " ".join(str(text).split())
+
+        def prepare(row, text=None):
+            return {"row": row, "text": text}
+
+        def decode_prepared(preps, params, with_marginals=True):
+            return [
+                {
+                    "verdict": "Human",
+                    "f_human": 1.0,
+                    "f_assisted": 0.0,
+                    "f_generated": 0.0,
+                    "segments": [
+                        {
+                            "char_start": 0,
+                            "char_end": len(prep["text"]),
+                            "label": "human",
+                            "confidence": 0.99,
+                        }
+                    ],
+                }
+                for prep in preps
+            ]
+
+        module.norm_text = norm_text
+        module.decode_prepared = decode_prepared
+        module.prepare = prepare
+        module.LABELS = {"human": "human", "assisted": "ai_assisted", "generated": "ai_generated"}
+        exec(
+            "def analyze(self, text, tokenizer, batch_size=8):\n"
+            "    raise AssertionError('one page is one forward')\n",
+            module.__dict__,
+        )
+
+        calls = []
+
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.config = types.SimpleNamespace(
+                    window_tokens=32,
+                    window_step=16,
+                    max_tokens=1000,
+                    num_share_buckets=15,
+                    scoring_params={},
+                )
+                self.device = "cpu"
+                self.anchor = torch.nn.Parameter(torch.zeros(1))
+
+            def forward(self, input_ids, attention_mask):
+                calls.append(tuple(input_ids.shape))
+                batch, length = input_ids.shape
+                return types.SimpleNamespace(
+                    token_logits=torch.zeros(batch, length, 3),
+                    window_logits=torch.zeros(batch, 15),
+                )
+
+        model = Model()
+        model.analyze = types.MethodType(module.analyze, model)
+        # MethodType uses the function's original globals, which is module.__dict__.
+        forward = SmaugForward.__new__(SmaugForward)
+        forward.model = model
+        forward.tokenizer = type(
+            "Tok",
+            (),
+            {
+                "pad_token_id": 0,
+                "__call__": lambda self, text, return_offsets_mapping=False: {
+                    "input_ids": [1, 2, 3, 4],
+                    "offset_mapping": [(0, 1), (1, 2), (2, 3), (3, 4)],
+                },
+            },
+        )()
+        forward.batch_size = 8
+        passage = "word " * 60
+        scored = forward.run_many([passage.strip(), passage.strip()])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], 2)
+        self.assertEqual(scored[0].ai, 0.0)
+        self.assertEqual(scored[1].extra["verdict"], "Human")
+        self.assertEqual(_window_units([1, 2, 3, 4, 5], step=8, stride=4), [(0, [1, 2, 3, 4, 5])])
 
     def test_smaug_loader_keeps_trust_remote_code(self):
         class First:
