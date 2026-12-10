@@ -1334,7 +1334,7 @@ class HttpTests(unittest.TestCase):
                     label, share, confidence, tokens = (
                         "ai_generated",
                         {"human": 0.0, "ai_assisted": 0.0, "ai_generated": 1.0},
-                        0.856,
+                        0.986,
                         90,
                     )
                     verdict = "AI"
@@ -1389,6 +1389,58 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(scored.extra["verdict"], "Human")
         self.assertEqual(scored.ai, 0.0)
+
+    def test_smaug_drops_a_generated_label_below_clear_confidence(self):
+        class Model:
+            def analyze(self, text, tokenizer, batch_size=8):
+                if "human-label" in text:
+                    label, confidence, share, verdict = (
+                        "human",
+                        0.90,
+                        {"human": 1.0, "ai_assisted": 0.0, "ai_generated": 0.0},
+                        "Human",
+                    )
+                elif "clear-generated" in text:
+                    label, confidence, share, verdict = (
+                        "ai_generated",
+                        0.986,
+                        {"human": 0.0, "ai_assisted": 0.0, "ai_generated": 1.0},
+                        "AI",
+                    )
+                else:
+                    label, confidence, share, verdict = (
+                        "ai_generated",
+                        0.937,
+                        {"human": 0.0, "ai_assisted": 0.0, "ai_generated": 1.0},
+                        "AI",
+                    )
+                return {
+                    "verdict": verdict,
+                    "share": share,
+                    "segments": [
+                        {"label": label, "start": 0, "end": len(text), "confidence": confidence}
+                    ],
+                    "words": len(text.split()),
+                    "tokens": 80,
+                    "short": False,
+                    "text_scored": text,
+                }
+
+        forward = SmaugForward.__new__(SmaugForward)
+        forward.model = Model()
+        forward.tokenizer = object()
+        forward.batch_size = 8
+        weak = forward._analyze(("weak generated " * 30).strip())
+        self.assertEqual(weak.extra["verdict"], "Human")
+        self.assertEqual(weak.ai, 0.0)
+        self.assertEqual(weak.extra["segments"][0]["label"], "human")
+        held = forward._analyze("A human-label passage. " + ("word " * 60))
+        self.assertEqual(held.extra["verdict"], "Human")
+        self.assertEqual(held.extra["segments"][0]["confidence"], 0.90)
+        clear = forward._analyze("Some clear-generated prose. " + ("word " * 60))
+        self.assertEqual(clear.extra["verdict"], "AI")
+        self.assertEqual(clear.ai, 1.0)
+        self.assertEqual(clear.extra["segments"][0]["confidence"], 0.986)
 
     def test_smaug_path_follows_the_flag_and_the_model_name(self):
         previous = os.environ.get("SCORER_FORWARD")
