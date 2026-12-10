@@ -11,6 +11,8 @@ const {
   isLikely,
   scoreLabel,
   pageShare,
+  scoreGroups,
+  expandScores,
   badgeView,
   freshPassages,
   paintLikely,
@@ -193,6 +195,30 @@ test("five local bodies highlight each score in its band", () => {
   assert.equal(document.querySelector("article").contains(overlay), false);
 });
 
+test("short paragraphs are scored together, and one block score covers each of them", () => {
+  const passages = [];
+  for (let i = 0; i < 8; i++) {
+    passages.push({ text: ("word" + i + " ").repeat(50).trim() });
+  }
+  const groups = scoreGroups(passages);
+  const seen = groups.reduce((sum, group) => sum + group.length, 0);
+  assert.equal(seen, passages.length);
+  assert.ok(groups.length >= 2);
+  assert.ok(groups.length < passages.length);
+  for (const group of groups) {
+    const words = group.join ? group.reduce((sum, passage) => sum + passage.text.split(/\s+/).length, 0) : 0;
+    assert.ok(words >= 150, "group has " + words + " words");
+  }
+  const results = groups.map((_group, index) => ({ kind: "score", ai: index === 0 ? 0.2 : 0.8 }));
+  const rows = expandScores(groups, results);
+  assert.equal(rows.length, passages.length);
+  assert.equal(rows[0].ai, 0.2);
+  assert.equal(rows[rows.length - 1].ai, results[results.length - 1].ai);
+  const share = pageShare(passages, rows);
+  assert.ok(share.percent != null);
+  assert.equal(share.scoredCount, passages.length);
+});
+
 test("the page badge is the length-weighted average score", () => {
   const human = "a".repeat(30);
   const machine = "b".repeat(70);
@@ -208,6 +234,19 @@ test("the page badge is the length-weighted average score", () => {
   assert.equal(share.likelyCount, 1);
   assert.equal(share.scoredCount, 2);
   assert.equal(pageShare([{ text: "hello" }], [{ kind: "reason", reason: "not enough to score" }]).percent, null);
+  const scoredBit = "a".repeat(80);
+  const unscored = "b".repeat(400);
+  const partial = pageShare(
+    [{ text: scoredBit }, { text: scoredBit }, { text: unscored }],
+    [
+      { kind: "score", ai: 0.8 },
+      { kind: "score", ai: 0.8 },
+      { kind: "reason", reason: "not enough to score" },
+    ]
+  );
+  assert.equal(partial.percent, null);
+  assert.equal(partial.scoredCount, 2);
+  assert.equal(partial.totalCount, 3);
   assert.equal(scoreLabel(25), "75% Human");
   assert.equal(scoreLabel(28), "72% Human");
   assert.equal(scoreLabel(50), "50% Human");
