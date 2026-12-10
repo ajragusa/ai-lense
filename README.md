@@ -60,7 +60,9 @@ SCORER_FORWARD=mesmer MODEL_PATH=/path/to/mesmer MESMER_DETECTOR=/path/to/mesmer
 
 Passages long enough to score go through one batched forward. Shorter passages are left out of that forward. `ai` is `1 - p(human)`. `raw` is `p(ai)`. The weights are CC BY-NC-SA 4.0: non-commercial use, with attribution and share-alike. This repo does not ship them.
 
-The passage text and the bearer token are not written to logs, spans, or metrics. `OTEL_SERVICE_NAME` is `ai-lens-scorer`. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to export. The process still starts and scores when that variable is unset. Each `POST /score` is a span with a child span around the forward pass.
+The passage text and the bearer token are not written to logs, spans, or metrics. `OTEL_SERVICE_NAME` is `ai-lens-scorer`. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to the collector base URL, such as `http://127.0.0.1:4318`. `OTEL_EXPORTER_OTLP_HEADERS` is the collector header list, for example `Authorization=Bearer%20<token>`. The process still starts and scores when the endpoint is unset. Each `POST /score` is a server span. It continues an incoming `traceparent`. Child spans are `read`, `gate` (time waiting behind another request), and `forward`. A GGUF forward splits into `tokenize`, `eval`, and `curvature`. A pool adds `worker.wait` for a free model copy. Mesmer adds `tokenize` and `predict`. Startup exports `model.load`.
+
+The extension exports the other half of that trace when **Trace collector** is set in the popup. Use the same base URL. A page scan then has `extract`, `select`, `group`, `score`, and `paint` spans, and the service worker adds `score-passages` and `http.post`. The worker sends `traceparent` on the score request, so the scorer spans hang off the same trace. **Collector headers** use the same `key=value` form and go only to the collector. Leave the field empty and the extension exports nothing.
 
 ```bash
 python -m unittest discover -s scorer/tests

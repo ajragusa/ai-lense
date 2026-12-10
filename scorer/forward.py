@@ -8,6 +8,8 @@ logger = logging.getLogger("ai-lens-scorer")
 
 import numpy as np
 
+from scorer.spans import span
+
 MIN_SCORE_TOKENS = 60
 
 
@@ -117,9 +119,12 @@ class LlamaForward:
         """Tokenize without the eval lock. A short passage never reaches eval."""
         if too_small(text):
             return ForwardResult(token_ceiling(text), 0.0)
-        with self._vocab_lock():
-            tokens = self.llm.tokenize(text.encode("utf-8"), add_bos=True)
-        count = len(tokens)
+        with span("tokenize") as current:
+            with self._vocab_lock():
+                tokens = self.llm.tokenize(text.encode("utf-8"), add_bos=True)
+            count = len(tokens)
+            if current is not None and hasattr(current, "set_attribute"):
+                current.set_attribute("token_count", count)
         if not should_eval(count, self.n_ctx):
             return ForwardResult(count, 0.0)
         return tokens, count
@@ -140,21 +145,24 @@ class LlamaForward:
             return self._eval_tokens(tokens, count)
 
     def _eval_tokens(self, tokens, count):
-        self.llm.reset()
-        self.llm.eval(tokens)
-        used = count - 1
-        if used < 1:
-            return ForwardResult(count, 0.0)
-        scores = self.llm.scores
-        logits = np.empty((used, scores.shape[1]), dtype=np.float32)
-        np.copyto(logits, scores[:used])
-        return logits, tokens[1:], count
+        with span("eval", token_count=count):
+            self.llm.reset()
+            self.llm.eval(tokens)
+            used = count - 1
+            if used < 1:
+                return ForwardResult(count, 0.0)
+            scores = self.llm.scores
+            logits = np.empty((used, scores.shape[1]), dtype=np.float32)
+            np.copyto(logits, scores[:used])
+            return logits, tokens[1:], count
 
     def finish(self, pending):
         from scorer.curvature import curvature_matrix
 
         logits, labels, count = pending
-        return ForwardResult(count, curvature_matrix(logits, labels))
+        with span("curvature", token_count=count):
+            raw = curvature_matrix(logits, labels)
+        return ForwardResult(count, raw)
 
     def run(self, text):
         pending = self.eval_passage(text)
@@ -203,25 +211,32 @@ class MesmerForward:
         """ForwardResult when the passage will not be scored. None when it needs predict."""
         if too_small(text):
             return ForwardResult(token_ceiling(text), 0.0)
-        count = self._count(text)
+        with span("tokenize") as current:
+            count = self._count(text)
+            if current is not None and hasattr(current, "set_attribute"):
+                current.set_attribute("token_count", count)
         if count < MIN_SCORE_TOKENS:
             return ForwardResult(count, 0.0)
         return None
 
     def run_many(self, texts):
-        counts = []
-        keep = []
-        for index, text in enumerate(texts):
-            if too_small(text):
-                counts.append(token_ceiling(text))
-                continue
-            count = self._count(text)
-            counts.append(count)
-            if count >= MIN_SCORE_TOKENS:
-                keep.append(index)
+        with span("tokenize", passage_count=len(texts)) as current:
+            counts = []
+            keep = []
+            for index, text in enumerate(texts):
+                if too_small(text):
+                    counts.append(token_ceiling(text))
+                    continue
+                count = self._count(text)
+                counts.append(count)
+                if count >= MIN_SCORE_TOKENS:
+                    keep.append(index)
+            if current is not None and hasattr(current, "set_attribute"):
+                current.set_attribute("token_count", sum(counts))
         scored = [None] * len(texts)
         if keep:
-            probs = self.detector.predict([texts[index] for index in keep])
+            with span("predict", passage_count=len(keep)):
+                probs = self.detector.predict([texts[index] for index in keep])
             for index, row in zip(keep, probs):
                 scored[index] = ForwardResult(counts[index], float(row[1]), ai=ai_from_mesmer(row))
         for index, count in enumerate(counts):
@@ -277,7 +292,8 @@ class ForwardPool:
         skipped = self._skip(text)
         if skipped is not None:
             return skipped
-        forward = self._idle.get()
+        with span("worker.wait"):
+            forward = self._idle.get()
         try:
             if not hasattr(forward, "eval_passage"):
                 return forward.run(text)

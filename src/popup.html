@@ -139,6 +139,37 @@
     }
     .mode-row input:focus-visible + span { outline: 2px solid var(--teal); outline-offset: 2px; }
     #mode-help { margin: 8px 2px 0; color: var(--muted); font-size: 12px; }
+    details.trace {
+      margin-top: 10px;
+      padding: 8px 12px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+    }
+    details.trace summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+      list-style: none;
+    }
+    details.trace summary::-webkit-details-marker { display: none; }
+    details.trace summary::after {
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-right: 2px solid var(--muted);
+      border-bottom: 2px solid var(--muted);
+      transform: rotate(45deg);
+      flex: none;
+      margin-top: -4px;
+    }
+    details.trace[open] summary::after {
+      transform: rotate(-135deg);
+      margin-top: 4px;
+    }
+    #otel-hint { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
     .field {
       display: block;
       margin: 12px 0 4px;
@@ -287,6 +318,16 @@
     </div>
     <label class="field" for="token">Bearer token</label>
     <input id="token" type="password" autocomplete="off" placeholder="Optional">
+    <details id="trace-panel" class="trace">
+      <summary>
+        <span class="pref-title">Trace collector</span>
+      </summary>
+      <p id="otel-hint">Optional timing spans. Passage text and the token stay out.</p>
+      <label class="field" for="otel-endpoint">URL</label>
+      <input id="otel-endpoint" type="url" placeholder="http://127.0.0.1:4318" autocomplete="off">
+      <label class="field" for="otel-headers">Headers</label>
+      <input id="otel-headers" type="password" autocomplete="off" placeholder="Optional, key=value">
+    </details>
     <label class="pref" for="auto-scan">
       <span class="pref-copy">
         <span id="auto-scan-label" class="pref-title">Scan pages automatically</span>
@@ -318,6 +359,7 @@
     <p>The On switch turns AI Lens off. Marks clear, and pages are not scored. The URL and token stay saved.</p>
     <p>Scan pages automatically scores a visible page, including passages that show up later. A hidden tab waits until you open it. The same passage text is not sent twice.</p>
     <p>Score this page scores the current tab once and prints the average here. It still runs when automatic scanning is off. It does nothing while AI Lens is off.</p>
+    <p>Trace collector is an OpenTelemetry URL, such as http://127.0.0.1:4318. A scan then exports timing spans for the page and the score request. Leave it empty to keep that export off. Collector headers use the form key=value and go only to that URL. Passage text and the token are not included.</p>
     <h3>Your LLM</h3>
     <p>Set a chat-completions URL. Fill in Model only when the server requires a name. A page goes out as one chat prompt. The reply is {"scores":[...]}, one number per passage, in the same order. Use this with llama.cpp, Ollama, or any OpenAI-compatible URL.</p>
     <h3>Custom Scorer</h3>

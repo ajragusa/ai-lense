@@ -10,6 +10,7 @@ from scorer.curvature import ai_from_raw
 from scorer.forward import MIN_SCORE_TOKENS as SHORT_TOKENS
 from scorer.forward import ContextTooLong, ForwardResult, token_ceiling, too_small
 from scorer.gate import PassGate
+from scorer.spans import mark_error, span
 
 MAX_BODY = 1024 * 1024
 logger = logging.getLogger("ai-lens-scorer")
@@ -101,7 +102,11 @@ def decide(text, forward):
 
 
 def _gated(app, score):
-    if not app.gate.enter():
+    with span("gate") as gate_span:
+        entered = app.gate.enter()
+        if gate_span is not None and hasattr(gate_span, "set_attribute"):
+            gate_span.set_attribute("accepted", bool(entered))
+    if not entered:
         return _busy()
     try:
         return score()
@@ -143,7 +148,7 @@ class _NoopSpan:
 
 
 class NoopTracer:
-    def start_as_current_span(self, name):
+    def start_as_current_span(self, name, **_kwargs):
         return _NoopSpan()
 
 
@@ -207,6 +212,10 @@ def _annotate(span, app, outcome):
     span.set_attribute("result", outcome.result_name)
     span.set_attribute("model", app.model_name)
     span.set_attribute("token_count", 0 if outcome.token_count is None else outcome.token_count)
+    if outcome.result_name == "bulk":
+        span.set_attribute("passage_count", 0 if outcome.token_count is None else outcome.token_count)
+    elif outcome.result_name in ("score", "not enough to score"):
+        span.set_attribute("passage_count", 1)
     if outcome.ai is not None:
         span.set_attribute("ai", outcome.ai)
     if outcome.raw is not None:
@@ -224,6 +233,9 @@ def _record(app, outcome, started):
 
 def _finish(app, parent, outcome, started):
     _annotate(parent, app, outcome)
+    parent.set_attribute("http.status_code", outcome.status)
+    if outcome.status >= 500:
+        mark_error(parent)
     if not outcome.recorded:
         _record(app, outcome, started)
     logger.info("result=%s status=%s", outcome.result_name, outcome.status)
@@ -250,9 +262,10 @@ def _score_one(app, text, record):
     with app.tracer.start_as_current_span("forward") as span:
         try:
             outcome = decide(text, app.forward)
-        except Exception:
+        except Exception as exc:
             logger.error("forward failed")
             outcome = ScoreOutcome(500, {"reason": "error"}, "error", None, None, None, None)
+            mark_error(span, exc)
         _annotate(span, app, outcome)
     if record:
         _record(app, outcome, started)
@@ -266,9 +279,10 @@ def _score_batch(app, texts):
             scored = app.forward.run_many(texts)
             if len(scored) != len(texts):
                 raise RuntimeError("batch length")
-        except Exception:
+        except Exception as exc:
             logger.error("forward failed")
             failed = ScoreOutcome(500, {"reason": "error"}, "error", None, None, None, None)
+            mark_error(span, exc)
             _annotate(span, app, failed)
             for _ in texts:
                 _record(app, failed, started)
@@ -324,10 +338,18 @@ def make_handler(app):
 
         def do_POST(self):
             started = time.perf_counter()
-            with app.tracer.start_as_current_span("POST /score") as parent:
-                outcome = self._dispatch(parent)
-                _finish(app, parent, outcome, started)
-                _write(self, outcome.status, outcome.payload)
+            detach = _attach_remote(self.headers)
+            try:
+                with _request_span(app.tracer) as parent:
+                    route = self.path.split("?", 1)[0]
+                    parent.set_attribute("http.method", "POST")
+                    if route:
+                        parent.set_attribute("http.route", route[:80])
+                    outcome = self._dispatch(parent)
+                    _finish(app, parent, outcome, started)
+                    _write(self, outcome.status, outcome.payload)
+            finally:
+                detach()
 
         def _dispatch(self, parent):
             if self.path.split("?", 1)[0] != "/score":
@@ -348,9 +370,10 @@ def make_handler(app):
                 return ScoreOutcome(413, {"reason": "body too large"}, "error", None, None, None, None)
             if not bearer_ok(self.headers.get("Authorization"), app.token):
                 return ScoreOutcome(401, {"reason": "unauthorized"}, "unauthorized", None, None, None, None)
-            raw = self.rfile.read(declared)
             try:
-                passages = _passages(json.loads(raw.decode("utf-8")))
+                with span("read", content_length=declared):
+                    raw = self.rfile.read(declared)
+                    passages = _passages(json.loads(raw.decode("utf-8")))
             except (json.JSONDecodeError, KeyError, TypeError, UnicodeDecodeError):
                 return ScoreOutcome(400, {"reason": "bad request"}, "error", None, None, None, None)
             if isinstance(passages, str):
@@ -395,13 +418,44 @@ def make_handler(app):
 
 
 def build_app(forward, token, model_name, tracer=None, metrics=None):
+    from scorer.spans import install
+
+    chosen = tracer or NoopTracer()
+    install(chosen)
     return App(
         forward=forward,
         token=token,
-        tracer=tracer or NoopTracer(),
+        tracer=chosen,
         model_name=model_name,
         metrics=metrics or Metrics(),
     )
+
+
+def _request_span(tracer):
+    try:
+        from opentelemetry.trace import SpanKind
+    except ImportError:
+        return tracer.start_as_current_span("POST /score")
+    return tracer.start_as_current_span("POST /score", kind=SpanKind.SERVER)
+
+
+def _attach_remote(headers):
+    try:
+        from opentelemetry import context as otel_context
+        from opentelemetry.propagate import extract
+    except ImportError:
+        return lambda: None
+    carrier = {}
+    for key in ("traceparent", "tracestate"):
+        value = headers.get(key)
+        if value:
+            carrier[key] = value
+    token = otel_context.attach(extract(carrier))
+
+    def detach(token=token):
+        otel_context.detach(token)
+
+    return detach
 
 
 def _optional_int(name):
@@ -457,17 +511,9 @@ def _env_flag(name):
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes")
 
 
-def main():
-    model_path = os.environ.get("MODEL_PATH", "").strip()
-    token = os.environ.get("SCORER_TOKEN", "")
-    if not model_path and os.environ.get("SCORER_FORWARD", "").strip().lower() == "mesmer":
-        model_path = "mesmertech/mesmer-ai-detector-4b"
-    if not model_path:
-        raise SystemExit("MODEL_PATH is not set")
-    os.environ["OTEL_SERVICE_NAME"] = "ai-lens-scorer"
+def _load_model(model_path):
     from scorer.forward import ForwardPool, LlamaForward, MesmerForward
     from scorer.forward import gpu_device_present, gpu_offload_supported, resolve_gpu_layers
-    from scorer.telemetry import build_telemetry
 
     if _mesmer_requested(model_path):
         budget = os.environ.get("MESMER_TOKENS_PER_BATCH", "").strip()
@@ -491,7 +537,27 @@ def main():
             LlamaForward(model_path, n_threads=threads, n_gpu_layers=gpu_layers) for _ in range(workers)
         ]
         forward = forwards[0] if workers == 1 else ForwardPool(forwards)
+    return forward, workers, gpu_layers
+
+
+def main():
+    model_path = os.environ.get("MODEL_PATH", "").strip()
+    token = os.environ.get("SCORER_TOKEN", "")
+    if not model_path and os.environ.get("SCORER_FORWARD", "").strip().lower() == "mesmer":
+        model_path = "mesmertech/mesmer-ai-detector-4b"
+    if not model_path:
+        raise SystemExit("MODEL_PATH is not set")
+    os.environ["OTEL_SERVICE_NAME"] = "ai-lens-scorer"
+    from scorer.spans import span
+    from scorer.telemetry import build_telemetry
+
     tracer, metrics = build_telemetry()
+    with span("model.load") as load:
+        forward, workers, gpu_layers = _load_model(model_path)
+        if load is not None and hasattr(load, "set_attribute"):
+            load.set_attribute("model", forward.model_name)
+            load.set_attribute("workers", workers)
+            load.set_attribute("gpu_layers", gpu_layers)
     app = build_app(forward, token, forward.model_name, tracer, metrics)
     server = ThreadingHTTPServer(("0.0.0.0", 8787), make_handler(app))
     logger.info(

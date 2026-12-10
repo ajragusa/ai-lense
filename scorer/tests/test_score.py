@@ -37,7 +37,8 @@ from scorer.mesmer_speed import (
     room_to_expand,
 )
 from scorer.server import MAX_BODY, _mesmer_requested, _score_many, _worker_settings, build_app
-from scorer.telemetry import build_telemetry
+from scorer.spans import install
+from scorer.telemetry import build_telemetry, flush, shutdown
 
 
 PASSAGE = (
@@ -126,11 +127,14 @@ def stop(server):
     server.server_close()
 
 
-def post(port, body, token=TOKEN, timeout=5):
+def post(port, body, token=TOKEN, timeout=5, headers=None):
     data = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
-    headers = {"content-type": "application/json"}
+    request_headers = {"content-type": "application/json"}
     if token is not None:
-        headers["Authorization"] = "Bearer " + token
+        request_headers["Authorization"] = "Bearer " + token
+    if headers:
+        request_headers.update(headers)
+    headers = request_headers
     request = urllib.request.Request(
         "http://127.0.0.1:" + str(port) + "/score",
         data=data,
@@ -1265,15 +1269,24 @@ class TelemetryTests(unittest.TestCase):
             provider.force_flush()
             spans = memory.get_finished_spans()
             names = sorted(span.name for span in spans)
-            self.assertEqual(names, ["POST /score", "forward"])
+            self.assertEqual(names, ["POST /score", "forward", "gate", "read"])
             parent = next(span for span in spans if span.name == "POST /score")
             child = next(span for span in spans if span.name == "forward")
             self.assertEqual(child.parent.span_id, parent.context.span_id)
+            for name in ("read", "gate", "forward"):
+                phase = next(span for span in spans if span.name == name)
+                self.assertEqual(phase.parent.span_id, parent.context.span_id)
             self.assertEqual(parent.attributes["result"], "score")
             self.assertEqual(parent.attributes["token_count"], 180)
+            self.assertEqual(parent.attributes["passage_count"], 1)
+            self.assertEqual(parent.attributes["http.status_code"], 200)
+            self.assertEqual(parent.attributes["http.route"], "/score")
             self.assertEqual(parent.attributes["model"], "model.gguf")
             self.assertEqual(parent.attributes["ai"], 0.5)
             self.assertEqual(parent.attributes["raw"], 0.0)
+            self.assertEqual(parent.kind.name, "SERVER")
+            gate = next(span for span in spans if span.name == "gate")
+            self.assertIs(gate.attributes["accepted"], True)
             self.assertEqual(parent.resource.attributes["service.name"], "ai-lens-scorer")
             blob = b"".join(posts)
             self.assertIn(b"POST /score", blob)
@@ -1286,6 +1299,235 @@ class TelemetryTests(unittest.TestCase):
                 self.assertNotIn(token, rendered)
         finally:
             stop(collector)
+
+    def test_traceparent_is_the_parent_and_secrets_stay_out(self):
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+        memory = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(memory))
+        app = build_app(FixedForward(90, 0.0), TOKEN, "model.gguf", provider.get_tracer("ai-lens-scorer"))
+        server = app.serve("127.0.0.1", 0)
+        trace_id = "0af7651916cd43dd8448eb211c80319c"
+        parent_id = "b7ad6b7169203331"
+        try:
+            status, _payload = post(
+                server.server_address[1],
+                {"text": PASSAGE},
+                headers={"traceparent": "00-" + trace_id + "-" + parent_id + "-01"},
+            )
+            self.assertEqual(status, 200)
+        finally:
+            stop(server)
+        spans = memory.get_finished_spans()
+        parent = next(span for span in spans if span.name == "POST /score")
+        self.assertEqual(format(parent.context.trace_id, "032x"), trace_id)
+        self.assertEqual(format(parent.parent.span_id, "016x"), parent_id)
+        rendered = json.dumps([dict(span.attributes) for span in spans], default=str)
+        self.assertNotIn(TOKEN, rendered)
+        self.assertNotIn(PASSAGE, rendered)
+
+    def test_unauthorized_does_not_read_or_score(self):
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+        memory = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(memory))
+        app = build_app(FixedForward(90, 0.0), TOKEN, "model.gguf", provider.get_tracer("ai-lens-scorer"))
+        server = app.serve("127.0.0.1", 0)
+        try:
+            status, _payload = post(server.server_address[1], {"text": PASSAGE}, token="nope")
+            self.assertEqual(status, 401)
+        finally:
+            stop(server)
+        self.assertEqual(sorted(span.name for span in memory.get_finished_spans()), ["POST /score"])
+
+    def test_llama_phases_are_separate_spans(self):
+        import numpy as np
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+        memory = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(memory))
+        tracer = provider.get_tracer("ai-lens-scorer")
+        install(tracer)
+
+        class FakeLLM:
+            def tokenize(self, data, add_bos=True):
+                return [1] * 80
+
+            def reset(self):
+                return None
+
+            def eval(self, tokens):
+                return None
+
+        forward = LlamaForward.__new__(LlamaForward)
+        forward.llm = FakeLLM()
+        forward.llm.scores = np.zeros((80, 4), dtype=np.float32)
+        forward.n_ctx = 2048
+        forward._eval_lock = threading.Lock()
+        forward._tokenize_lock = threading.Lock()
+        with tracer.start_as_current_span("forward"):
+            result = forward.run("word " * 40)
+        self.assertEqual(result.token_count, 80)
+        spans = memory.get_finished_spans()
+        names = [span.name for span in spans if span.name != "forward"]
+        self.assertEqual(names, ["tokenize", "eval", "curvature"])
+        parent = next(span for span in spans if span.name == "forward")
+        for name in names:
+            phase = next(span for span in spans if span.name == name)
+            self.assertEqual(phase.parent.span_id, parent.context.span_id)
+            self.assertEqual(phase.attributes["token_count"], 80)
+        rendered = json.dumps([dict(span.attributes) for span in spans], default=str)
+        self.assertNotIn("word", rendered)
+
+    def test_pool_wait_is_its_own_span(self):
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+        memory = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(memory))
+        tracer = provider.get_tracer("ai-lens-scorer")
+        install(tracer)
+
+        class Member:
+            model_name = "stub.gguf"
+
+            def peek(self, text):
+                return None
+
+            def eval_passage(self, text):
+                return ("pending",)
+
+            def finish(self, pending):
+                return ForwardResult(80, 0.2)
+
+        pool = ForwardPool([Member()])
+        with tracer.start_as_current_span("forward"):
+            result = pool.run(PASSAGE)
+        self.assertEqual(result.raw, 0.2)
+        spans = memory.get_finished_spans()
+        waiting = next(span for span in spans if span.name == "worker.wait")
+        parent = next(span for span in spans if span.name == "forward")
+        self.assertEqual(waiting.parent.span_id, parent.context.span_id)
+
+    def test_mesmer_spans_split_tokenize_and_predict(self):
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+        memory = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(memory))
+        tracer = provider.get_tracer("ai-lens-scorer")
+        install(tracer)
+        forward = MesmerForward.__new__(MesmerForward)
+
+        class Tok:
+            def encode(self, text, add_special_tokens=False):
+                return type("Ids", (), {"ids": [1] * 80})()
+
+        class Det:
+            tok = Tok()
+
+            def predict(self, texts):
+                return [[0.25, 0.7, 0.05] for _ in texts]
+
+        forward._normalize = lambda text: text
+        forward.detector = Det()
+        with tracer.start_as_current_span("forward"):
+            scored = forward.run_many([PASSAGE, "short"])
+        self.assertEqual(len(scored), 2)
+        names = [span.name for span in memory.get_finished_spans() if span.name != "forward"]
+        self.assertEqual(names, ["tokenize", "predict"])
+        rendered = json.dumps([dict(span.attributes) for span in memory.get_finished_spans()], default=str)
+        self.assertNotIn(PASSAGE, rendered)
+
+    def test_span_attributes_drop_passage_and_token(self):
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+        from scorer.spans import span
+
+        memory = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(memory))
+        install(provider.get_tracer("ai-lens-scorer"))
+        with span("probe", text=PASSAGE, token=TOKEN, token_count=12):
+            pass
+        recorded = memory.get_finished_spans()[0]
+        self.assertEqual(recorded.attributes["token_count"], 12)
+        self.assertNotIn("text", recorded.attributes)
+        self.assertNotIn("token", recorded.attributes)
+
+    def test_endpoint_env_exports_spans_without_secrets(self):
+        posts = []
+        headers_seen = []
+
+        class Collector(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                posts.append(self.rfile.read(length))
+                headers_seen.append(self.headers.get("Authorization"))
+                body = b"{}"
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, fmt, *args):
+                return
+
+        collector = ThreadingHTTPServer(("127.0.0.1", 0), Collector)
+        thread = threading.Thread(target=collector.serve_forever, daemon=True)
+        thread.start()
+        endpoint = "http://127.0.0.1:" + str(collector.server_address[1])
+        previous = {
+            key: os.environ.get(key)
+            for key in (
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "OTEL_EXPORTER_OTLP_HEADERS",
+                "OTEL_METRIC_EXPORT_INTERVAL",
+            )
+        }
+        os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = endpoint
+        os.environ["OTEL_EXPORTER_OTLP_HEADERS"] = "Authorization=Bearer%20otel-secret"
+        os.environ["OTEL_METRIC_EXPORT_INTERVAL"] = "600000"
+        try:
+            tracer, _metrics = build_telemetry()
+            app = build_app(FixedForward(120, 0.0), TOKEN, "model.gguf", tracer)
+            server = app.serve("127.0.0.1", 0)
+            try:
+                status, _payload = post(server.server_address[1], {"text": PASSAGE})
+                self.assertEqual(status, 200)
+            finally:
+                stop(server)
+            self.assertTrue(flush())
+            blob = b"".join(posts)
+            self.assertIn(b"POST /score", blob)
+            self.assertIn(b"gate", blob)
+            self.assertIn(b"forward", blob)
+            self.assertNotIn(PASSAGE.encode(), blob)
+            self.assertNotIn(TOKEN.encode(), blob)
+            self.assertIn("Bearer otel-secret", headers_seen)
+        finally:
+            shutdown()
+            stop(collector)
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
 
 if __name__ == "__main__":
