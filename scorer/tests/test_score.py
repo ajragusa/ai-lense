@@ -30,6 +30,8 @@ from scorer.mesmer_speed import (
     freeze_quantized_linears,
     install_fp32_linear,
     prefer_fp32,
+    call_on_cpu,
+    choose_mesmer_device,
     prepare_mesmer,
     read_meminfo,
     room_to_expand,
@@ -524,7 +526,7 @@ class MesmerSpeedTests(unittest.TestCase):
         self.assertFalse(room_to_expand(1000, info["MemFree"]))
         self.assertTrue(room_to_expand(1000, info["MemAvailable"]))
 
-    def test_compiled_recurrence_falls_back_to_the_eager_kernel(self):
+    def test_a_failing_recurrence_keeps_the_eager_kernel(self):
         try:
             import torch
         except ImportError:
@@ -551,9 +553,9 @@ class MesmerSpeedTests(unittest.TestCase):
                 self.layers = [layer]
 
         class Detector:
-            def __init__(self):
-                self.device = "cpu"
-                self.kernels = "torch"
+            def __init__(self, kernels):
+                self.device = "cuda"
+                self.kernels = kernels
                 self.kernel = Kernel()
                 self.backbone = Backbone(Layer(self.kernel))
                 self.calls = []
@@ -562,24 +564,19 @@ class MesmerSpeedTests(unittest.TestCase):
                 self.backbone.layers[0].mixer.k.delta(torch.zeros(1, 2))
                 self.calls.append(list(texts))
 
+        def boom(*args, **kwargs):
+            raise RuntimeError("recurrence failed")
+
         module = sys.modules.get("mesmer_detector")
         fake = type(sys)("mesmer_detector")
-        fake.torch_chunk_gated_delta_rule = lambda *args, **kwargs: None
+        fake.torch_chunk_gated_delta_rule = boom
         sys.modules["mesmer_detector"] = fake
-        detector = Detector()
-        original_compile = torch.compile
-
-        def fail_compile(fn, *args, **kwargs):
-            def compiled(*call_args, **call_kwargs):
-                raise RuntimeError("compile failed")
-
-            return compiled
-
-        torch.compile = fail_compile
+        detector = Detector("torch")
         try:
             threads, frozen = speed.prepare_mesmer(detector, int8=False)
+            fla = Detector("fla")
+            speed.prepare_mesmer(fla, int8=False)
         finally:
-            torch.compile = original_compile
             if module is None:
                 sys.modules.pop("mesmer_detector", None)
             else:
@@ -590,6 +587,35 @@ class MesmerSpeedTests(unittest.TestCase):
         self.assertEqual(detector.calls, [[WARMUP_TEXT]])
         self.assertEqual(detector.kernel.calls, 1)
         self.assertEqual(detector.kernel.delta(torch.zeros(1)), ("eager", None))
+        self.assertFalse(fla.fast_delta)
+        self.assertEqual(fla.kernel.delta(torch.zeros(1)), ("eager", None))
+
+    def test_recurrence_result_stays_on_the_incoming_device(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch is not installed")
+
+        seen = []
+
+        def rule(*args, **kwargs):
+            seen.append(args[0].device.type)
+            self.assertEqual(kwargs["g"].device.type, "cpu")
+            return args[0] + 1, None
+
+        query = torch.zeros(2, 3)
+        out, state = call_on_cpu(rule, (query,), {"g": torch.ones(2)})
+        self.assertEqual(seen, ["cpu"])
+        self.assertTrue(torch.equal(out, torch.ones(2, 3)))
+        self.assertIsNone(state)
+        self.assertEqual(out.device, query.device)
+
+    def test_a_crowded_gpu_keeps_mesmer_on_cpu(self):
+        self.assertEqual(choose_mesmer_device(None, None), None)
+        self.assertEqual(choose_mesmer_device(None, 12 * 1024 ** 3), None)
+        self.assertEqual(choose_mesmer_device(None, 1024 ** 3), "cpu")
+        self.assertEqual(choose_mesmer_device("cuda", 1024 ** 3), "cuda")
+        self.assertEqual(choose_mesmer_device("cpu", 12 * 1024 ** 3), "cpu")
 
     def test_fp32_is_chosen_only_when_it_is_clearly_faster(self):
         self.assertTrue(prefer_fp32(1.6, 1.0))
@@ -670,7 +696,7 @@ class MesmerSpeedTests(unittest.TestCase):
         self.assertFalse(getattr(detector.backbone.proj, "_fp32_linear", False))
 
     def test_page_linears_finish_within_a_minute_without_fast_bf16(self):
-        """The Scotty post is 4 groups. On AVX2, bf16 linears of that page exceed a minute."""
+        """The Scotty post is 4 groups. On AVX2 the chosen page linears stay under 30 seconds."""
         try:
             import torch
         except ImportError:
@@ -774,7 +800,7 @@ print("drift_rel", round(drift_rel, 6))
         chosen = values["chosen"] == "1"
         self.assertEqual(chosen, prefer_fp32(float(values["bf16_probe"]), float(values["fp32_probe"])))
         budget = float(values["budget"])
-        self.assertLess(budget, 60.0, completed.stdout)
+        self.assertLess(budget, 30.0, completed.stdout)
         if chosen:
             self.assertLess(float(values["drift_max"]), 0.25, completed.stdout)
             self.assertLess(float(values["drift_rel"]), 0.001, completed.stdout)
