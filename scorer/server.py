@@ -27,13 +27,18 @@ class ScoreOutcome:
         self.recorded = recorded
 
 
-def decide(text, forward):
-    started = time.perf_counter()
-    try:
-        scored = forward.run(text)
-    except ContextTooLong:
-        return ScoreOutcome(400, {"reason": "passage exceeds context"}, "error", None, None, None, None)
-    forward_ms = (time.perf_counter() - started) * 1000
+def _ai_value(scored):
+    if scored.ai is not None:
+        ai = float(scored.ai)
+        if ai < 0.0:
+            return 0.0
+        if ai > 1.0:
+            return 1.0
+        return ai
+    return ai_from_raw(scored.raw)
+
+
+def _from_scored(scored, forward_ms):
     if scored.token_count < SHORT_TOKENS:
         return ScoreOutcome(
             200,
@@ -44,7 +49,7 @@ def decide(text, forward):
             None,
             forward_ms,
         )
-    ai = ai_from_raw(scored.raw)
+    ai = _ai_value(scored)
     return ScoreOutcome(
         200,
         {"ai": ai, "raw": scored.raw},
@@ -54,6 +59,15 @@ def decide(text, forward):
         scored.raw,
         forward_ms,
     )
+
+
+def decide(text, forward):
+    started = time.perf_counter()
+    try:
+        scored = forward.run(text)
+    except ContextTooLong:
+        return ScoreOutcome(400, {"reason": "passage exceeds context"}, "error", None, None, None, None)
+    return _from_scored(scored, (time.perf_counter() - started) * 1000)
 
 
 def bearer_ok(header, token):
@@ -190,7 +204,31 @@ def _score_one(app, text, record):
     return outcome
 
 
+def _score_batch(app, texts):
+    started = time.perf_counter()
+    with app.tracer.start_as_current_span("forward") as span:
+        try:
+            scored = app.forward.run_many(texts)
+            if len(scored) != len(texts):
+                raise RuntimeError("batch length")
+        except Exception:
+            logger.error("forward failed")
+            failed = ScoreOutcome(500, {"reason": "error"}, "error", None, None, None, None)
+            _annotate(span, app, failed)
+            for _ in texts:
+                _record(app, failed, started)
+            return [failed for _ in texts]
+        _annotate(span, app, ScoreOutcome(200, None, "bulk", len(texts), None, None, None))
+    elapsed = (time.perf_counter() - started) * 1000
+    outcomes = [_from_scored(item, elapsed) for item in scored]
+    for outcome in outcomes:
+        _record(app, outcome, started)
+    return outcomes
+
+
 def _score_many(app, texts):
+    if hasattr(app.forward, "run_many"):
+        return _score_batch(app, texts)
     workers = int(getattr(app.forward, "workers", 1) or 1)
 
     def run(text):
@@ -298,18 +336,55 @@ def _worker_settings():
     return workers, threads
 
 
+def _mesmer_requested(model_path):
+    flag = os.environ.get("SCORER_FORWARD", "").strip().lower()
+    if flag == "mesmer":
+        return True
+    if flag in ("llama", "gguf", "curvature"):
+        return False
+    lowered = model_path.lower()
+    if lowered.endswith(".gguf"):
+        return False
+    if "mesmer" in lowered:
+        return True
+    config = os.path.join(model_path, "config.json")
+    if os.path.isfile(config):
+        try:
+            with open(config, encoding="utf-8") as handle:
+                return "detector" in json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            return False
+    return False
+
+
+def _env_flag(name):
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes")
+
+
 def main():
-    model_path = os.environ.get("MODEL_PATH", "")
+    model_path = os.environ.get("MODEL_PATH", "").strip()
     token = os.environ.get("SCORER_TOKEN", "")
+    if not model_path and os.environ.get("SCORER_FORWARD", "").strip().lower() == "mesmer":
+        model_path = "mesmertech/mesmer-ai-detector-4b"
     if not model_path:
         raise SystemExit("MODEL_PATH is not set")
     os.environ["OTEL_SERVICE_NAME"] = "ai-lens-scorer"
-    from scorer.forward import ForwardPool, LlamaForward
+    from scorer.forward import ForwardPool, LlamaForward, MesmerForward
     from scorer.telemetry import build_telemetry
 
-    workers, threads = _worker_settings()
-    forwards = [LlamaForward(model_path, n_threads=threads) for _ in range(workers)]
-    forward = forwards[0] if workers == 1 else ForwardPool(forwards)
+    if _mesmer_requested(model_path):
+        budget = os.environ.get("MESMER_TOKENS_PER_BATCH", "").strip()
+        forward = MesmerForward(
+            model_path,
+            int8=_env_flag("MESMER_INT8"),
+            device=os.environ.get("MESMER_DEVICE", "").strip() or None,
+            tokens_per_batch=int(budget) if budget else None,
+        )
+        workers = 1
+    else:
+        workers, threads = _worker_settings()
+        forwards = [LlamaForward(model_path, n_threads=threads) for _ in range(workers)]
+        forward = forwards[0] if workers == 1 else ForwardPool(forwards)
     tracer, metrics = build_telemetry()
     app = build_app(forward, token, forward.model_name, tracer, metrics)
     server = ThreadingHTTPServer(("0.0.0.0", 8787), make_handler(app))

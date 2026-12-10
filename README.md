@@ -36,7 +36,7 @@ The token goes out only as an `Authorization: Bearer` header. The page does not 
 
 ## Hosted scorer
 
-`scorer/` is a separate program. The extension does not import it. It loads one GGUF and scores a passage with the Fast-DetectGPT one-pass curvature. The same forward pass samples and scores. It does not call a chat-completions URL.
+`scorer/` is a separate program. The extension does not import it. A GGUF is scored with the Fast-DetectGPT one-pass curvature: the same forward pass samples and scores. It does not call a chat-completions URL. `SCORER_FORWARD=mesmer` loads Mesmer 4B instead, and uses that model's document head.
 
 ```bash
 pip install -r scorer/requirements.txt
@@ -45,7 +45,20 @@ SCORER_TOKEN=replace-me MODEL_PATH=/path/to/model.gguf python -m scorer.server
 
 The process listens on port `8787`. Put HTTPS in front of it.
 
-`POST /score` with `{"text": "<passage>"}` or `{"texts": ["<passage>", ...]}` and `Authorization: Bearer <token>`. `SCORER_TOKEN` is the shared secret. A missing or wrong token is HTTP 401. A single passage returns one object. A list returns a JSON array of those objects, in the same order. A passage under 100 tokens is `{"reason": "not enough to score"}` and has no `ai`. A longer passage is `{"ai": <number from 0 through 1>, "raw": <curvature>}`. Raw curvature `0` is the detector cut, and that cut is `ai` `0.5`. A body over 1 MiB is HTTP 413. A passage longer than the loaded context is `{"reason": "passage exceeds context"}` (HTTP 400 when it was the only passage). One model copy runs one forward at a time. `SCORER_WORKERS` is how many copies load at startup; the default is the CPU count capped at 4, and the cores are split across those copies. Passages in one list run together, up to that many at once. A ninth HTTP request waiting on a request already in flight is HTTP 429.
+`POST /score` with `{"text": "<passage>"}` or `{"texts": ["<passage>", ...]}` and `Authorization: Bearer <token>`. `SCORER_TOKEN` is the shared secret. A missing or wrong token is HTTP 401. A single passage returns one object. A list returns a JSON array of those objects, in the same order. A passage under 100 tokens is `{"reason": "not enough to score"}` and has no `ai`. A body over 1 MiB is HTTP 413. A passage longer than the loaded context is `{"reason": "passage exceeds context"}` (HTTP 400 when it was the only passage). A ninth HTTP request waiting on a request already in flight is HTTP 429.
+
+With a GGUF, a longer passage returns `{"ai": <number from 0 through 1>, "raw": <curvature>}`. Raw curvature `0` is the detector cut, and that cut is `ai` `0.5`. One model copy runs one forward at a time. `SCORER_WORKERS` is how many copies load at startup; the default is the CPU count capped at 4, and the cores are split across those copies. Passages in one list run together, up to that many at once.
+
+**Mesmer 4B** uses the model's own document head instead of curvature. Set `SCORER_FORWARD=mesmer`. `MODEL_PATH` is `mesmertech/mesmer-ai-detector-4b` or a local folder of that repo; the repo id is the default when `MODEL_PATH` is unset. `MESMER_INT8=1` loads the 8-bit weights. `MESMER_DEVICE` overrides cpu or cuda. `MESMER_DETECTOR` is the path to `mesmer_detector.py` when that file is not on `PYTHONPATH`. Download it with the weights:
+
+```bash
+pip install -r scorer/requirements-mesmer.txt
+hf download mesmertech/mesmer-ai-detector-4b mesmer_detector.py --local-dir /path/to/mesmer
+SCORER_FORWARD=mesmer MODEL_PATH=/path/to/mesmer MESMER_DETECTOR=/path/to/mesmer/mesmer_detector.py MESMER_INT8=1 \
+  SCORER_TOKEN=replace-me python -m scorer.server
+```
+
+A list of passages is one batched forward. `ai` is `1 - p(human)`. `raw` is `p(ai)`. The weights are CC BY-NC-SA 4.0: non-commercial use, with attribution and share-alike. This repo does not ship them.
 
 The passage text and the bearer token are not written to logs, spans, or metrics. `OTEL_SERVICE_NAME` is `ai-lens-scorer`. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to export. The process still starts and scores when that variable is unset. Each `POST /score` is a span with a child span around the forward pass.
 

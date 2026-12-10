@@ -9,8 +9,8 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from scorer.curvature import ai_from_raw, curvature, curvature_matrix
-from scorer.forward import ContextTooLong, ForwardResult
-from scorer.server import MAX_BODY, build_app
+from scorer.forward import ContextTooLong, ForwardResult, ai_from_mesmer
+from scorer.server import MAX_BODY, _mesmer_requested, build_app
 from scorer.telemetry import build_telemetry
 
 
@@ -48,6 +48,25 @@ class MapForward:
         if text == "short passage":
             return ForwardResult(10, 0.0)
         return ForwardResult(200, 0.0)
+
+
+class MesmerBatch:
+    def __init__(self):
+        self.calls = []
+        self.workers = 4
+
+    def run(self, text):
+        return self.run_many([text])[0]
+
+    def run_many(self, texts):
+        self.calls.append(list(texts))
+        scored = []
+        for text in texts:
+            if text == "short":
+                scored.append(ForwardResult(12, 0.1, ai=0.2))
+            else:
+                scored.append(ForwardResult(180, 0.91, ai=0.97))
+        return scored
 
 
 class ParallelForward:
@@ -124,6 +143,11 @@ class CurvatureTests(unittest.TestCase):
         labels = [0, 3, 2]
         rows = [(matrix[index].tolist(), labels[index]) for index in range(len(labels))]
         self.assertAlmostEqual(curvature_matrix(matrix, labels), curvature(rows), places=6)
+
+    def test_mesmer_score_is_one_minus_human(self):
+        self.assertAlmostEqual(ai_from_mesmer([0.02, 0.97, 0.01]), 0.98)
+        self.assertEqual(ai_from_mesmer([1.0, 0.0, 0.0]), 0.0)
+        self.assertEqual(ai_from_mesmer([0.0, 0.2, 0.8]), 1.0)
 
 
 class HttpTests(unittest.TestCase):
@@ -226,6 +250,43 @@ class HttpTests(unittest.TestCase):
         self.assertTrue(records)
         self.assertNotIn(unique, "\n".join(records))
         self.assertNotIn(TOKEN, "\n".join(records))
+
+    def test_mesmer_batch_uses_one_forward(self):
+        forward = MesmerBatch()
+        stop(self.server)
+        self.server = None
+        app = build_app(forward, TOKEN, "mesmer-ai-detector-4b")
+        server = app.serve("127.0.0.1", 0)
+        try:
+            status, one = post(server.server_address[1], {"text": "a long enough passage"})
+            self.assertEqual(status, 200)
+            self.assertAlmostEqual(one["ai"], 0.97)
+            self.assertAlmostEqual(one["raw"], 0.91)
+            status, payload = post(
+                server.server_address[1],
+                {"texts": ["a long enough passage", "short", "another long passage"]},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(len(forward.calls), 2)
+            self.assertEqual(forward.calls[1], ["a long enough passage", "short", "another long passage"])
+            self.assertAlmostEqual(payload[0]["ai"], 0.97)
+            self.assertEqual(payload[1], {"reason": "not enough to score"})
+            self.assertAlmostEqual(payload[2]["ai"], 0.97)
+        finally:
+            stop(server)
+
+    def test_mesmer_path_follows_the_model_name(self):
+        previous = os.environ.get("SCORER_FORWARD")
+        os.environ["SCORER_FORWARD"] = "mesmer"
+        try:
+            self.assertTrue(_mesmer_requested("/tmp/model.gguf"))
+        finally:
+            if previous is None:
+                os.environ.pop("SCORER_FORWARD", None)
+            else:
+                os.environ["SCORER_FORWARD"] = previous
+        self.assertFalse(_mesmer_requested("/tmp/model.gguf"))
+        self.assertTrue(_mesmer_requested("mesmertech/mesmer-ai-detector-4b"))
 
     def test_empty_texts_is_400(self):
         status, payload = post(self.port, {"texts": []})

@@ -1,0 +1,6 @@
+numpy>=1.26
+torch
+safetensors
+tokenizers
+emoji
+huggingface_hub
