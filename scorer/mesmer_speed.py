@@ -1,7 +1,21 @@
 import logging
 import os
+import time
 
 logger = logging.getLogger("ai-lens-scorer")
+
+# One MLP projection is 9216 x 2560. A page of the Scotty post is 4 groups, about 400 tokens
+# each once they are padded, so the GEMM sees M=1600. The other projections in Mesmer 4B
+# (24 gated-delta layers, 8 attention layers, 32 MLPs) add up to this many of those.
+PAGE_M, PAGE_K, PAGE_N = 1600, 2560, 9216
+PAGE_PROJECTIONS = (
+    32 * 3
+    + 24 * (8192 + 4096 + 32 + 32 + 4096) / 9216
+    + 8 * (8192 + 1024 + 1024 + 4096) / 9216
+)
+# Probe is the same K as the model and wide enough that the kernel time decides.
+PROBE_M, PROBE_K, PROBE_N = 256, 2560, 2048
+_FP32_FASTER = None
 
 # Long enough that the startup forward packs the same GEMMs a paragraph uses.
 WARMUP_TEXT = (
@@ -79,27 +93,143 @@ def freeze_quantized_linears(root):
     return frozen
 
 
+def prefer_fp32(bf16_seconds, fp32_seconds):
+    """True when fp32 is faster by enough that the probe is not noise."""
+    return fp32_seconds * 1.5 < bf16_seconds
+
+
+def measure_linear_pair():
+    """Seconds for one bf16 linear and the same product in fp32, rounded back to bf16."""
+    import torch
+    import torch.nn.functional as F
+
+    generator = torch.Generator().manual_seed(0)
+    activations = torch.randn(PROBE_M, PROBE_K, dtype=torch.bfloat16, generator=generator)
+    weight = torch.randn(PROBE_N, PROBE_K, dtype=torch.bfloat16, generator=generator)
+    weight_fp32 = weight.float()
+
+    def best(fn):
+        fn()
+        elapsed = None
+        for _ in range(3):
+            started = time.perf_counter()
+            fn()
+            sample = time.perf_counter() - started
+            elapsed = sample if elapsed is None else min(elapsed, sample)
+        return elapsed
+
+    def bf16():
+        with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+            return F.linear(activations, weight)
+
+    def fp32():
+        with torch.autocast(device_type="cpu", enabled=False):
+            return F.linear(activations.float(), weight_fp32).to(torch.bfloat16)
+
+    return best(bf16), best(fp32)
+
+
+def fp32_linear_is_faster():
+    global _FP32_FASTER
+    if _FP32_FASTER is None:
+        bf16_seconds, fp32_seconds = measure_linear_pair()
+        _FP32_FASTER = prefer_fp32(bf16_seconds, fp32_seconds)
+        logger.info(
+            "Mesmer linear probe bf16 %.1f ms fp32 %.1f ms compute %s",
+            bf16_seconds * 1000,
+            fp32_seconds * 1000,
+            "fp32" if _FP32_FASTER else "bf16",
+        )
+    return _FP32_FASTER
+
+
+def _fp32_candidates(root):
+    import torch
+
+    found = []
+    for module in root.modules():
+        weight = getattr(module, "weight", None)
+        if weight is None or not hasattr(module, "scale") or weight.ndim != 2:
+            continue
+        if weight.dtype == torch.bfloat16 and module.scale is None:
+            found.append(module)
+        elif weight.dtype == torch.int8 and module.scale is not None:
+            found.append(module)
+    return found
+
+
+def _fp32_linear(module, activations, original):
+    import torch
+    import torch.nn.functional as F
+
+    weight = module.weight
+    if activations.dtype != torch.bfloat16 or activations.device.type != "cpu" or weight.ndim != 2:
+        return original(activations)
+    scale = module.scale
+    if scale is None and weight.dtype == torch.bfloat16:
+        decoded = weight
+    elif scale is not None and weight.dtype == torch.int8:
+        decoded = dequant_rows(weight, scale)
+    else:
+        return original(activations)
+    with torch.autocast(device_type="cpu", enabled=False):
+        return F.linear(activations.float(), decoded.float()).to(torch.bfloat16)
+
+
+def install_fp32_linear(module):
+    """Run this linear in fp32. The stored weight stays bf16 or int8, and the result is bf16."""
+    if getattr(module, "_fp32_linear", False):
+        return
+    original = module.forward
+
+    def forward(activations, _module=module, _original=original):
+        return _fp32_linear(_module, activations, _original)
+
+    module.forward = forward
+    module._fp32_linear = True
+
+
+def install_fp32_linears(root):
+    count = 0
+    for module in _fp32_candidates(root):
+        install_fp32_linear(module)
+        count += 1
+    return count
+
+
+def _uses_cuda(detector, modules):
+    if str(getattr(detector, "device", "")).startswith("cuda"):
+        return True
+    return any(getattr(module.weight, "is_cuda", False) for module in modules)
+
+
 def prepare_mesmer(detector, int8):
     import gc
 
     threads = configure_threads()
     frozen = 0
-    if int8:
-        backbone = getattr(detector, "backbone", None)
-        if backbone is not None:
-            extra = linear_expansion_bytes(backbone)
-            if extra and not room_to_expand(extra, available_ram()):
-                logger.warning(
-                    "leaving Mesmer int8 weights packed; expanding them needs %s more bytes",
-                    extra,
-                )
-            else:
-                try:
-                    frozen = freeze_quantized_linears(backbone)
-                except RuntimeError as exc:
-                    if "memory" not in str(exc).lower():
-                        raise
-                    logger.warning("stopped expanding Mesmer int8 weights: %s", exc)
-                gc.collect()
+    backbone = getattr(detector, "backbone", None)
+    if int8 and backbone is not None:
+        extra = linear_expansion_bytes(backbone)
+        if extra and not room_to_expand(extra, available_ram()):
+            logger.warning(
+                "leaving Mesmer int8 weights packed; expanding them needs %s more bytes",
+                extra,
+            )
+        else:
+            try:
+                frozen = freeze_quantized_linears(backbone)
+            except RuntimeError as exc:
+                if "memory" not in str(exc).lower():
+                    raise
+                logger.warning("stopped expanding Mesmer int8 weights: %s", exc)
+            gc.collect()
+    compute = "bf16"
+    if backbone is not None:
+        candidates = _fp32_candidates(backbone)
+        if candidates and not _uses_cuda(detector, candidates) and fp32_linear_is_faster():
+            install_fp32_linears(backbone)
+            compute = "fp32"
+    detector.compute = compute
     detector.predict([WARMUP_TEXT])
     return threads, frozen
