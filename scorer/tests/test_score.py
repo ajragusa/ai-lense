@@ -27,9 +27,13 @@ from scorer.mesmer_speed import (
     WARMUP_TEXT,
     configure_threads,
     dequant_rows,
+    fastest_thread_count,
     freeze_quantized_linears,
     install_fp32_linear,
+    measure_page_seconds,
     prefer_fp32,
+    thread_candidates,
+    usable_cpus,
     call_on_cpu,
     choose_mesmer_device,
     prepare_mesmer,
@@ -625,6 +629,33 @@ class MesmerSpeedTests(unittest.TestCase):
         self.assertTrue(prefer_fp32(1.6, 1.0))
         self.assertFalse(prefer_fp32(1.5, 1.0))
         self.assertFalse(prefer_fp32(1.0, 2.0))
+
+    def test_thread_candidates_cover_powers_of_two(self):
+        self.assertEqual(thread_candidates(1), [1])
+        self.assertEqual(thread_candidates(4), [1, 2, 4])
+        self.assertEqual(thread_candidates(6), [1, 2, 4, 6])
+        self.assertEqual(thread_candidates(8), [1, 2, 4, 8])
+
+    def test_a_slower_extra_thread_count_is_dropped(self):
+        self.assertEqual(fastest_thread_count([(1, 0.28), (2, 0.14), (4, 0.08), (8, 2.1)]), 4)
+        self.assertEqual(fastest_thread_count([(1, 0.28), (2, 0.14), (4, 0.08)]), 4)
+        self.assertEqual(fastest_thread_count([(1, 0.20), (2, 0.10), (4, 0.08), (8, 0.04)]), 8)
+        self.assertEqual(fastest_thread_count([(4, 0.077), (8, 0.080)]), 8)
+        self.assertEqual(fastest_thread_count([(1, 0.28)]), 1)
+
+    def test_eight_threads_lose_the_page_projection_on_four_cores(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch is not installed")
+        del torch
+        if usable_cpus() != 4:
+            self.skipTest("the 8-thread stall was measured on 4 cpus")
+        four = measure_page_seconds(4)
+        eight = measure_page_seconds(8)
+        self.assertEqual(fastest_thread_count([(1, four * 4), (4, four), (8, eight)]), 4)
+        self.assertGreater(eight, four * 2, "4 threads %.1f ms, 8 threads %.1f ms" % (four * 1000, eight * 1000))
+        configure_threads()
 
     def test_fp32_linear_matches_the_rounded_product(self):
         try:

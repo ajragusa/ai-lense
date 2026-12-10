@@ -25,20 +25,98 @@ WARMUP_TEXT = (
 ) * 12
 
 
+# A thread count has to be this much faster than the current winner before it replaces it.
+# Eight threads on four cores made the page projection about thirty times slower.
+THREAD_GAIN = 1.15
+_CHOSEN_THREADS = None
+
+
+def usable_cpus():
+    """CPUs this process is allowed to run on. That can be fewer than os.cpu_count()."""
+    try:
+        allowed = os.sched_getaffinity(0)
+    except (AttributeError, OSError):
+        allowed = None
+    if allowed:
+        return max(1, len(allowed))
+    return max(1, os.cpu_count() or 1)
+
+
+def thread_candidates(cores):
+    """Powers of two up to the allowed CPUs, plus the allowed count itself."""
+    cores = max(1, int(cores))
+    counts = []
+    count = 1
+    while count < cores:
+        counts.append(count)
+        count *= 2
+    counts.append(cores)
+    return counts
+
+
+def fastest_thread_count(samples):
+    """Pick the count with the fastest page projection.
+
+    samples is (thread count, seconds). A smaller count replaces the leader only
+    when it is clearly faster, so a noisy tie stays with more threads.
+    """
+    ordered = sorted((int(count), float(seconds)) for count, seconds in samples)
+    best_count, best_seconds = ordered[-1]
+    for count, seconds in ordered:
+        if seconds * THREAD_GAIN < best_seconds:
+            best_count, best_seconds = count, seconds
+    return best_count
+
+
+def measure_page_seconds(count):
+    """Seconds for one fp32 page projection at this thread count. Includes a warmup."""
+    import torch
+    import torch.nn.functional as F
+
+    torch.set_num_threads(int(count))
+    generator = torch.Generator().manual_seed(0)
+    activations = torch.randn(PAGE_M, PAGE_K, generator=generator)
+    weight = torch.randn(PAGE_N, PAGE_K, generator=generator)
+
+    def run():
+        return F.linear(activations, weight)
+
+    run()
+    best = None
+    for _ in range(2):
+        started = time.perf_counter()
+        run()
+        sample = time.perf_counter() - started
+        best = sample if best is None else min(best, sample)
+    return best
+
+
 def configure_threads():
-    """One Mesmer copy should use every core. A worker split leaves a paragraph on one core."""
+    """Use the thread count that finishes a page projection fastest.
+
+    os.cpu_count() counts hyperthreads. On a 4-core CPU, 8 threads made this
+    projection about thirty times slower than 4.
+    """
+    global _CHOSEN_THREADS
     import torch
 
-    cores = max(1, os.cpu_count() or 1)
     try:
         torch.set_num_interop_threads(1)
     except RuntimeError:
         pass
-    torch.set_num_threads(cores)
     mkldnn = getattr(torch.backends, "mkldnn", None)
     if mkldnn is not None:
         mkldnn.enabled = True
-    return cores
+    if _CHOSEN_THREADS is None:
+        samples = [(count, measure_page_seconds(count)) for count in thread_candidates(usable_cpus())]
+        _CHOSEN_THREADS = fastest_thread_count(samples)
+        logger.info(
+            "Mesmer thread probe %s chosen %s",
+            " ".join("%s=%.0fms" % (count, seconds * 1000) for count, seconds in samples),
+            _CHOSEN_THREADS,
+        )
+    torch.set_num_threads(_CHOSEN_THREADS)
+    return _CHOSEN_THREADS
 
 
 def dequant_rows(weight, scale, rows=16384):
