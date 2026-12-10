@@ -901,6 +901,48 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("ai", payload)
 
+    def test_a_slow_score_sends_whitespace_before_the_json(self):
+        import scorer.server as server
+
+        previous = server.KEEPALIVE_INTERVAL
+        server.KEEPALIVE_INTERVAL = 0.05
+        stop(self.server)
+        self.server = None
+        hold = threading.Event()
+        forward = FixedForward(token_count=200, raw=0.0, hold=hold)
+        app = build_app(forward, TOKEN, "stub.gguf")
+        running = app.serve("127.0.0.1", 0)
+        port = running.server_address[1]
+        found = {}
+
+        def call():
+            data = json.dumps({"text": PASSAGE}).encode("utf-8")
+            request = urllib.request.Request(
+                "http://127.0.0.1:" + str(port) + "/score",
+                data=data,
+                headers={"content-type": "application/json", "Authorization": "Bearer " + TOKEN},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=5) as response:
+                found["status"] = response.status
+                found["raw"] = response.read()
+
+        worker = threading.Thread(target=call)
+        try:
+            worker.start()
+            self.assertTrue(forward.entered.wait(2))
+            time.sleep(0.16)
+            hold.set()
+            worker.join(5)
+            self.assertFalse(worker.is_alive())
+            raw = found["raw"]
+            self.assertEqual(found["status"], 200)
+            self.assertIn(b"\n", raw.split(b"{", 1)[0])
+            self.assertIn("ai", json.loads(raw.decode("utf-8")))
+        finally:
+            server.KEEPALIVE_INTERVAL = previous
+            stop(running)
+
     def test_small_passage_does_not_wait_on_the_model(self):
         stop(self.server)
         self.server = None
