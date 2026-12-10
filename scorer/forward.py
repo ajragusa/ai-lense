@@ -12,6 +12,22 @@ class ContextTooLong(Exception):
     pass
 
 
+def token_ceiling(text):
+    """Most tokens `text` can be. A token consumes at least one UTF-8 byte."""
+    return len(text.encode("utf-8"))
+
+
+def too_small(text, minimum=MIN_SCORE_TOKENS):
+    """True when `text` cannot reach `minimum` tokens, including one BOS token.
+
+    This bound does not ask the model. The GGUF path adds one BOS token, so a
+    passage has to clear that extra token as well.
+    """
+    if not text:
+        return True
+    return token_ceiling(text) + 1 < minimum
+
+
 class ForwardResult:
     def __init__(self, token_count, raw, ai=None):
         self.token_count = token_count
@@ -85,16 +101,42 @@ class LlamaForward:
         self.workers = 1
         self.overlap = True
         self._eval_lock = threading.Lock()
+        self._tokenize_lock = threading.Lock()
 
-    def eval_passage(self, text):
-        with self._eval_lock:
-            return self._eval_locked(text)
+    def _vocab_lock(self):
+        lock = getattr(self, "_tokenize_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._tokenize_lock = lock
+        return lock
 
-    def _eval_locked(self, text):
-        tokens = self.llm.tokenize(text.encode("utf-8"), add_bos=True)
+    def _consider(self, text):
+        """Tokenize without the eval lock. A short passage never reaches eval."""
+        if too_small(text):
+            return ForwardResult(token_ceiling(text), 0.0)
+        with self._vocab_lock():
+            tokens = self.llm.tokenize(text.encode("utf-8"), add_bos=True)
         count = len(tokens)
         if not should_eval(count, self.n_ctx):
             return ForwardResult(count, 0.0)
+        return tokens, count
+
+    def peek(self, text):
+        """ForwardResult when the passage will not be scored. None when it needs eval."""
+        considered = self._consider(text)
+        if isinstance(considered, ForwardResult):
+            return considered
+        return None
+
+    def eval_passage(self, text):
+        considered = self._consider(text)
+        if isinstance(considered, ForwardResult):
+            return considered
+        tokens, count = considered
+        with self._eval_lock:
+            return self._eval_tokens(tokens, count)
+
+    def _eval_tokens(self, tokens, count):
         self.llm.reset()
         self.llm.eval(tokens)
         used = count - 1
@@ -136,13 +178,31 @@ class MesmerForward:
     def run(self, text):
         return self.run_many([text])[0]
 
+    def _count(self, text):
+        normalized = self._normalize(text)
+        return len(self.detector.tok.encode(normalized, add_special_tokens=False).ids)
+
+    def peek(self, text):
+        """ForwardResult when the passage will not be scored. None when it needs predict."""
+        if too_small(text):
+            return ForwardResult(token_ceiling(text), 0.0)
+        count = self._count(text)
+        if count < MIN_SCORE_TOKENS:
+            return ForwardResult(count, 0.0)
+        return None
+
     def run_many(self, texts):
         counts = []
-        for text in texts:
-            normalized = self._normalize(text)
-            counts.append(len(self.detector.tok.encode(normalized, add_special_tokens=False).ids))
+        keep = []
+        for index, text in enumerate(texts):
+            if too_small(text):
+                counts.append(token_ceiling(text))
+                continue
+            count = self._count(text)
+            counts.append(count)
+            if count >= MIN_SCORE_TOKENS:
+                keep.append(index)
         scored = [None] * len(texts)
-        keep = [index for index, count in enumerate(counts) if count >= MIN_SCORE_TOKENS]
         if keep:
             probs = self.detector.predict([texts[index] for index in keep])
             for index, row in zip(keep, probs):
@@ -172,13 +232,34 @@ def _load_mesmer():
 class ForwardPool:
     def __init__(self, forwards):
         self._idle = queue.Queue()
-        for forward in forwards:
+        self._members = list(forwards)
+        for forward in self._members:
             self._idle.put(forward)
-        self.workers = len(forwards)
-        self.model_name = forwards[0].model_name
+        self.workers = len(self._members)
+        self.model_name = self._members[0].model_name
         self.overlap = True
 
+    def _skip(self, text):
+        if too_small(text):
+            return ForwardResult(token_ceiling(text), 0.0)
+        peek = getattr(self._members[0], "peek", None)
+        if peek is None:
+            return None
+        result = peek(text)
+        if isinstance(result, ForwardResult) and result.token_count < MIN_SCORE_TOKENS:
+            return result
+        return None
+
+    def peek(self, text):
+        skipped = self._skip(text)
+        if skipped is not None:
+            return skipped
+        return None
+
     def run(self, text):
+        skipped = self._skip(text)
+        if skipped is not None:
+            return skipped
         forward = self._idle.get()
         try:
             if not hasattr(forward, "eval_passage"):
