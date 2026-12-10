@@ -56,6 +56,8 @@ from scorer.smaug import (
     _chunks,
     _from_pretrained,
     _probe_int8,
+    _requested_compute,
+    _tail_attention_masks,
     _window_units,
     ai_from_smaug,
     apply_smaug_compute,
@@ -1447,6 +1449,97 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(clear.ai, 1.0)
         self.assertEqual(clear.extra["segments"][0]["confidence"], 0.986)
 
+    def test_smaug_page_batch_drops_a_weak_generated_label(self):
+        import types
+
+        import torch
+
+        module = types.ModuleType("fake_detector")
+
+        def norm_text(text):
+            return " ".join(str(text).split())
+
+        def prepare(row, text=None):
+            return {"row": row, "text": text}
+
+        def decode_prepared(preps, params, with_marginals=True):
+            decoded = []
+            for prep in preps:
+                clear = "clear-generated" in prep["text"]
+                decoded.append(
+                    {
+                        "verdict": "AI",
+                        "f_human": 0.0,
+                        "f_assisted": 0.0,
+                        "f_generated": 1.0,
+                        "segments": [
+                            {
+                                "char_start": 0,
+                                "char_end": len(prep["text"]),
+                                "label": "generated",
+                                "confidence": 0.986 if clear else 0.90,
+                            }
+                        ],
+                    }
+                )
+            return decoded
+
+        module.norm_text = norm_text
+        module.decode_prepared = decode_prepared
+        module.prepare = prepare
+        module.LABELS = {"human": "human", "assisted": "ai_assisted", "generated": "ai_generated"}
+        exec(
+            "def analyze(self, text, tokenizer, batch_size=8):\n"
+            "    raise AssertionError('a page is one forward')\n",
+            module.__dict__,
+        )
+
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.config = types.SimpleNamespace(
+                    window_tokens=32,
+                    window_step=16,
+                    max_tokens=1000,
+                    num_share_buckets=15,
+                    scoring_params={},
+                )
+                self.device = "cpu"
+                self.anchor = torch.nn.Parameter(torch.zeros(1))
+
+            def forward(self, input_ids, attention_mask):
+                batch, length = input_ids.shape
+                return types.SimpleNamespace(
+                    token_logits=torch.zeros(batch, length, 3),
+                    window_logits=torch.zeros(batch, 15),
+                )
+
+        model = Model()
+        model.analyze = types.MethodType(module.analyze, model)
+        forward = SmaugForward.__new__(SmaugForward)
+        forward.model = model
+        forward.tokenizer = type(
+            "Tok",
+            (),
+            {
+                "pad_token_id": 0,
+                "__call__": lambda self, text, return_offsets_mapping=False: {
+                    "input_ids": [1, 2, 3, 4],
+                    "offset_mapping": [(0, 1), (1, 2), (2, 3), (3, 4)],
+                },
+            },
+        )()
+        forward.batch_size = 8
+        weak = "weak generated " + ("word " * 60)
+        clear = "clear-generated " + ("word " * 60)
+        scored = forward.run_many([weak.strip(), clear.strip()])
+        self.assertEqual(scored[0].extra["verdict"], "Human")
+        self.assertEqual(scored[0].ai, 0.0)
+        self.assertEqual(scored[0].extra["segments"][0]["label"], "human")
+        self.assertEqual(scored[1].extra["verdict"], "AI")
+        self.assertEqual(scored[1].ai, 1.0)
+        self.assertEqual(scored[1].extra["segments"][0]["confidence"], 0.986)
+
     def test_smaug_path_follows_the_flag_and_the_model_name(self):
         previous = os.environ.get("SCORER_FORWARD")
         os.environ["SCORER_FORWARD"] = "smaug"
@@ -1505,12 +1598,13 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(choose_smaug_device("", 20 * 1024**3), "cuda")
         self.assertEqual(choose_smaug_device(None, 8 * 1024**3), "cpu")
 
-    def test_smaug_compute_stays_on_bf16_unless_another_kernel_is_clearly_faster(self):
-        samples = (("bf16", 1.0), ("fp32", 0.9), ("int8", 0.5))
-        self.assertEqual(choose_smaug_compute(samples, mem_available=64 * 1024**3), "int8")
-        self.assertEqual(choose_smaug_compute(samples, mem_available=8 * 1024**3), "int8")
-        tight = (("bf16", 1.0), ("fp32", 0.4), ("int8", 0.9))
-        self.assertEqual(choose_smaug_compute(tight, mem_available=8 * 1024**3), "bf16")
+    def test_smaug_compute_stays_on_bf16_unless_fp32_is_clearly_faster(self):
+        # A much faster int8 sample is ignored. That kernel scores generated text as human.
+        samples = (("bf16", 1.0), ("fp32", 0.9), ("int8", 0.05))
+        self.assertEqual(choose_smaug_compute(samples, mem_available=64 * 1024**3), "bf16")
+        self.assertEqual(choose_smaug_compute(samples, mem_available=8 * 1024**3), "bf16")
+        tight = (("bf16", 1.0), ("fp32", 0.4), ("int8", 0.05))
+        self.assertEqual(choose_smaug_compute(tight, mem_available=8 * 1024**3), "fp32")
         self.assertEqual(choose_smaug_compute(tight, mem_available=64 * 1024**3), "fp32")
         close = (("bf16", 1.0), ("fp32", 0.9), ("int8", 0.85))
         self.assertEqual(choose_smaug_compute(close, mem_available=64 * 1024**3), "bf16")
@@ -1522,11 +1616,25 @@ class HttpTests(unittest.TestCase):
             ("int8", 4, 0.2),
             ("int8", 8, 0.05),
         )
-        self.assertEqual(choose_smaug_runtime(runtime, mem_available=64 * 1024**3), ("int8", 8))
-        self.assertEqual(choose_smaug_runtime(runtime, mem_available=8 * 1024**3), ("int8", 8))
-        slow_int8 = (("bf16", 4, 1.0), ("fp32", 4, 0.4), ("int8", 4, 0.95))
-        self.assertEqual(choose_smaug_runtime(slow_int8, mem_available=8 * 1024**3), ("bf16", 4))
-        self.assertEqual(choose_smaug_runtime(slow_int8, mem_available=64 * 1024**3), ("fp32", 4))
+        self.assertEqual(choose_smaug_runtime(runtime, mem_available=64 * 1024**3), ("fp32", 4))
+        self.assertEqual(choose_smaug_runtime(runtime, mem_available=8 * 1024**3), ("fp32", 4))
+        slow_fp32 = (("bf16", 4, 1.0), ("fp32", 4, 0.95), ("int8", 4, 0.05))
+        self.assertEqual(choose_smaug_runtime(slow_fp32, mem_available=8 * 1024**3), ("bf16", 4))
+
+    def test_smaug_int8_request_uses_the_fp32_kernel(self):
+        previous = os.environ.get("SMAUG_COMPUTE")
+        try:
+            os.environ["SMAUG_COMPUTE"] = "int8"
+            self.assertEqual(_requested_compute(), "fp32")
+            os.environ["SMAUG_COMPUTE"] = "bf16"
+            self.assertEqual(_requested_compute(), "bf16")
+            del os.environ["SMAUG_COMPUTE"]
+            self.assertIsNone(_requested_compute())
+        finally:
+            if previous is None:
+                os.environ.pop("SMAUG_COMPUTE", None)
+            else:
+                os.environ["SMAUG_COMPUTE"] = previous
 
     def test_smaug_int8_leaves_the_score_heads_alone(self):
         import torch
@@ -1554,6 +1662,73 @@ class HttpTests(unittest.TestCase):
         probed = _probe_int8(torch.randn(4, 4))
         self.assertIn("quantized", type(probed).__module__)
         self.assertEqual(tuple(probed(torch.randn(2, 4)).shape), (2, 4))
+
+    def test_smaug_fp32_compute_keeps_the_bf16_weights(self):
+        import torch
+        from torch import nn
+
+        class Net(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.encoder = nn.Linear(4, 4, bias=False)
+                self.token_head = nn.Linear(4, 3, bias=False)
+                self.window_head = nn.Linear(4, 2, bias=False)
+                self.encoder.weight.data = self.encoder.weight.data.to(torch.bfloat16)
+
+        model = Net()
+        apply_smaug_compute(model, "fp32")
+        self.assertEqual(model.encoder.inner.weight.dtype, torch.bfloat16)
+        self.assertIsInstance(model.token_head, nn.Linear)
+        activated = model.encoder(torch.randn(2, 4, dtype=torch.bfloat16))
+        self.assertEqual(activated.dtype, torch.float32)
+        self.assertEqual(model.smaug_compute, "fp32")
+
+    def test_smaug_kv_shared_tail_matches_the_full_window(self):
+        import torch
+        from torch import nn
+        from transformers.models.gemma4.configuration_gemma4 import Gemma4TextConfig
+        from transformers.models.gemma4.modeling_gemma4 import Gemma4TextModel
+
+        padding = torch.ones(2, 5)
+        self.assertIs(_tail_attention_masks(nn.Linear(4, 4), padding, padding), padding)
+
+        torch.manual_seed(0)
+        config = Gemma4TextConfig(
+            vocab_size=128,
+            hidden_size=64,
+            intermediate_size=128,
+            num_hidden_layers=6,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            head_dim=32,
+            vocab_size_per_layer_input=128,
+            hidden_size_per_layer_input=16,
+            num_kv_shared_layers=2,
+            max_position_embeddings=256,
+            sliding_window=32,
+            layer_types=[
+                "sliding_attention",
+                "full_attention",
+                "sliding_attention",
+                "full_attention",
+                "sliding_attention",
+                "full_attention",
+            ],
+            global_head_dim=32,
+        )
+        encoder = Gemma4TextModel(config).bfloat16().eval()
+        tokens = torch.randint(3, 128, (2, 40))
+        ones = torch.ones_like(tokens)
+        tail = (tokens.shape[1] - 1) // 2
+        with torch.inference_mode():
+            full = encoder(input_ids=tokens, attention_mask=ones).last_hidden_state[:, -tail:]
+            kept = encoder(
+                input_ids=tokens,
+                attention_mask=_tail_attention_masks(encoder, tokens, ones),
+                logits_to_keep=tail,
+            ).last_hidden_state
+        self.assertEqual(kept.shape[1], tail)
+        self.assertEqual(float((full.float() - kept.float()).abs().max()), 0.0)
 
     def test_smaug_page_windows_share_one_forward(self):
         import types

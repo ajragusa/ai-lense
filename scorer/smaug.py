@@ -38,13 +38,14 @@ _ABBREVIATION = re.compile(r"(?:Mr|Mrs|Ms|Dr|St|Jr|Sr)\.$")
 ASSISTED_WEIGHT = 0.6
 # The bf16 checkpoint is about 15 GiB. Leave room for the window activations.
 GPU_FREE_FOR_SMAUG = 18 * 1024**3
-# fp32 weights are about 30 GiB. Skip that probe winner when RAM cannot hold them.
-FP32_RAM = 36 * 1024**3
 # One Gemma MLP projection at a page window. bf16 wins on AMX; a CPU without it may not.
 COMPUTE_M, COMPUTE_K, COMPUTE_N = 1024, 2560, 10240
 # Switch off bf16 only when another kernel is clearly faster.
 COMPUTE_GAIN = 1.25
+# int8 stays available as SMAUG_COMPUTE=int8. The automatic probe does not use it:
+# dynamic int8 washed a confident AI passage out to human.
 COMPUTE_KINDS = ("bf16", "fp32", "int8")
+PROBE_KINDS = ("bf16", "fp32")
 
 
 def word_count(text):
@@ -441,14 +442,14 @@ class SmaugForward:
             if not _unreliable(result) and _should_resplit(texts[index], result):
                 resplit.append((index, result))
             else:
-                scored[index] = _scored_result(result)
+                scored[index] = _scored_result(_count_weak_generated_as_human(result))
         pieces = []
         owners = []
         for index, original in resplit:
             text = texts[index]
             chunks = _chunks(text)
             if len(chunks) < 2:
-                scored[index] = _scored_result(original)
+                scored[index] = _scored_result(_count_weak_generated_as_human(original))
                 continue
             for start, end in chunks:
                 pieces.append(text[start:end])
@@ -459,11 +460,11 @@ class SmaugForward:
         grouped = {}
         for (index, start, end), part in zip(owners, parts):
             bucket = grouped.setdefault(index, [])
-            bucket.append((start, end, part))
+            bucket.append((start, end, _count_weak_generated_as_human(part)))
         originals = dict(resplit)
         for index, bucket in grouped.items():
             if any(_unreliable(part) for _start, _end, part in bucket):
-                scored[index] = _scored_result(originals[index])
+                scored[index] = _scored_result(_count_weak_generated_as_human(originals[index]))
                 continue
             combined = _combine(texts[index], bucket)
             scored[index] = _scored_result(combined if combined is not None else originals[index])
@@ -493,6 +494,80 @@ def _window_units(token_ids, step, stride):
     else:
         starts = list(range(0, count - step, stride)) + [count - step]
     return [(start, token_ids[:1] + body[start : start + step]) for start in starts]
+
+
+def _tail_attention_masks(encoder, tokens, padding):
+    """Explicit causal masks so the KV-shared layers can drop the first copy.
+
+    SDPA leaves the mask empty when every token is real, and then refuses the
+    tail cut: a bare causal flag would no longer line up once those query
+    positions are gone. The same masks, written out, keep the cut and match a
+    full forward.
+    """
+    import torch
+
+    try:
+        from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
+    except Exception:
+        return padding
+    weight = getattr(getattr(encoder, "embed_tokens", None), "weight", None)
+    config = getattr(encoder, "config", None)
+    if weight is None or config is None:
+        return padding
+    dummy = torch.empty(tokens.shape[0], tokens.shape[1], 1, dtype=weight.dtype, device=tokens.device)
+    kwargs = {
+        "config": config,
+        "inputs_embeds": dummy,
+        "attention_mask": padding,
+        "cache": None,
+        "allow_is_causal_skip": False,
+    }
+    try:
+        masks = {
+            "full_attention": create_causal_mask(**kwargs),
+            "sliding_attention": create_sliding_window_causal_mask(**kwargs),
+        }
+    except Exception:
+        return padding
+    if any(not isinstance(mask, torch.Tensor) for mask in masks.values()):
+        return padding
+    return masks
+
+
+def _forward_windows(model, sequences, device, phi):
+    """One equal-length batch of doubled windows. The KV-shared layers score only the second copy."""
+    import torch
+
+    tokens = torch.tensor(sequences, dtype=torch.long, device=device)
+    mask = torch.ones_like(tokens)
+    threads = getattr(model, "smaug_threads", None)
+    if threads:
+        torch.set_num_threads(int(threads))
+    encoder = getattr(model, "encoder", None)
+    token_head = getattr(model, "token_head", None)
+    window_head = getattr(model, "window_head", None)
+    with torch.inference_mode():
+        if encoder is not None and isinstance(token_head, torch.nn.Linear) and isinstance(window_head, torch.nn.Linear):
+            tail = max(1, (tokens.shape[1] - 1) // 2)
+            hidden = encoder(
+                input_ids=tokens,
+                attention_mask=_tail_attention_masks(encoder, tokens, mask),
+                logits_to_keep=tail,
+            ).last_hidden_state
+            if hidden.shape[1] != tail:
+                hidden = hidden[:, -tail:]
+            hidden = hidden.float()
+            token_logits = token_head(hidden)
+            window_logits = window_head(hidden[:, -1])
+        else:
+            out = model(input_ids=tokens, attention_mask=mask)
+            token_logits = out.token_logits
+            window_logits = out.window_logits
+    probs = torch.softmax(token_logits.float(), -1).cpu().numpy()
+    window_probs = torch.softmax(window_logits.float(), -1)
+    prior = window_probs @ phi.to(window_probs.device)
+    prior = (prior / prior.sum(1, keepdim=True)).cpu().numpy()
+    return probs, prior
 
 
 def _token_probs_many(model, tokenizer, texts, batch_size):
@@ -528,34 +603,27 @@ def _token_probs_many(model, tokenizer, texts, batch_size):
         ],
         1,
     )
-    pad_id = tokenizer.pad_token_id
-    if pad_id is None:
-        pad_id = 0
-    for start_job in range(0, len(jobs), batch_size):
-        batch = jobs[start_job : start_job + batch_size]
-        windows = [job[2] for job in batch]
-        sequences = [window + window[1:] for window in windows]
-        width = max(len(sequence) for sequence in sequences)
-        tokens = torch.full((len(sequences), width), pad_id, dtype=torch.long)
-        mask = torch.zeros(len(sequences), width, dtype=torch.long)
-        for row, sequence in enumerate(sequences):
-            tokens[row, : len(sequence)] = torch.tensor(sequence)
-            mask[row, : len(sequence)] = 1
-        threads = getattr(model, "smaug_threads", None)
-        if threads:
-            torch.set_num_threads(int(threads))
-        with torch.inference_mode():
-            out = model(input_ids=tokens.to(device), attention_mask=mask.to(device))
-        probs = torch.softmax(out.token_logits.float(), -1).cpu().numpy()
-        window_probs = torch.softmax(out.window_logits.float(), -1)
-        prior = window_probs @ phi
-        prior = (prior / prior.sum(1, keepdim=True)).cpu().numpy()
-        for row, (index, start, window) in enumerate(batch):
-            piece = probs[row, len(window) : 2 * len(window) - 1]
-            total, prior_total, count, _offsets = totals[index]
-            total[start : start + len(piece)] += piece
-            prior_total[start : start + len(piece)] += prior[row]
-            count[start : start + len(piece)] += 1
+    by_length = {}
+    for job in jobs:
+        sequence = job[2] + job[2][1:]
+        by_length.setdefault(len(sequence), []).append((job, sequence))
+    for items in by_length.values():
+        for start_item in range(0, len(items), batch_size):
+            chunk = items[start_item : start_item + batch_size]
+            batch = [item[0] for item in chunk]
+            sequences = [item[1] for item in chunk]
+            probs, prior = _forward_windows(model, sequences, device, phi)
+            for row, (index, start, window) in enumerate(batch):
+                # The second copy is the tail. A full forward returns the whole doubled
+                # window; the KV-shared layers may return only that tail.
+                if probs.shape[1] == len(window) - 1:
+                    piece = probs[row]
+                else:
+                    piece = probs[row, len(window) : 2 * len(window) - 1]
+                total, prior_total, count, _offsets = totals[index]
+                total[start : start + len(piece)] += piece
+                prior_total[start : start + len(piece)] += prior[row]
+                count[start : start + len(piece)] += 1
     ready = []
     for total, prior_total, count, offsets in totals:
         safe = np.maximum(count, 1)
@@ -650,17 +718,15 @@ def _mem_available():
     return None
 
 
-def choose_smaug_runtime(samples, mem_available, need_fp32=FP32_RAM):
+def choose_smaug_runtime(samples, mem_available=None):
     """Pick a kernel and the thread count that made it fast.
 
     samples is (kind, threads, seconds). bf16 stays unless another kernel is clearly
-    faster. fp32 is ignored when RAM cannot hold the weights. A tie keeps more threads.
+    faster. A tie keeps more threads. fp32 compute keeps the bf16 weights.
     """
     best = {}
     for kind, threads, seconds in samples:
         if kind not in COMPUTE_KINDS:
-            continue
-        if kind == "fp32" and (mem_available is None or mem_available < need_fp32):
             continue
         seconds = float(seconds)
         threads = int(threads)
@@ -672,24 +738,25 @@ def choose_smaug_runtime(samples, mem_available, need_fp32=FP32_RAM):
     return chosen, None if picked is None else picked[1]
 
 
-def choose_smaug_compute(samples, mem_available, need_fp32=FP32_RAM):
-    """Pick bf16 unless fp32 or int8 is clearly faster. fp32 needs room for the weights."""
+def choose_smaug_compute(samples, mem_available=None):
+    """Pick bf16 unless fp32 is clearly faster.
+
+    int8 is ignored. Dynamic int8 turned a generated passage into a human one,
+    so a faster int8 sample must not become the kernel.
+    """
+    del mem_available
     timing = {}
     for name, seconds in samples:
-        if name not in COMPUTE_KINDS:
-            continue
-        if name == "fp32" and (mem_available is None or mem_available < need_fp32):
+        if name not in ("bf16", "fp32"):
             continue
         timing[name] = float(seconds)
     if "bf16" not in timing:
         return "bf16"
     chosen = "bf16"
     best = timing["bf16"]
-    for name in ("fp32", "int8"):
-        seconds = timing.get(name)
-        if seconds is not None and seconds * COMPUTE_GAIN < best:
-            chosen = name
-            best = seconds
+    seconds = timing.get("fp32")
+    if seconds is not None and seconds * COMPUTE_GAIN < best:
+        chosen = "fp32"
     return chosen
 
 
@@ -721,7 +788,7 @@ def _probe_int8(weight):
     return holder.lin
 
 
-def measure_runtime_samples(kinds=COMPUTE_KINDS):
+def measure_runtime_samples(kinds=PROBE_KINDS):
     """Seconds for one page-shaped MLP projection at each thread count."""
     import torch
     import torch.nn.functional as F
@@ -735,12 +802,15 @@ def measure_runtime_samples(kinds=COMPUTE_KINDS):
     samples = []
     for count in thread_candidates(usable_cpus()):
         torch.set_num_threads(int(count))
+        bf16_left = left.to(torch.bfloat16)
+        bf16_weight = weight.to(torch.bfloat16)
         if "bf16" in wanted:
-            samples.append(
-                ("bf16", count, _best_seconds(lambda: F.linear(left.to(torch.bfloat16), weight.to(torch.bfloat16))))
-            )
+            samples.append(("bf16", count, _best_seconds(lambda: F.linear(bf16_left, bf16_weight))))
         if "fp32" in wanted:
-            samples.append(("fp32", count, _best_seconds(lambda: F.linear(left, weight))))
+            # Same bf16 weights, fp32 multiply. This is the fast kernel where bf16 is emulated.
+            samples.append(
+                ("fp32", count, _best_seconds(lambda: F.linear(bf16_left.float(), bf16_weight.float())))
+            )
         if quantized is not None:
             samples.append(("int8", count, _best_seconds(lambda: quantized(left))))
     return tuple(samples)
@@ -750,19 +820,67 @@ def _requested_compute():
     raw = os.environ.get("SMAUG_COMPUTE", "").strip().lower()
     if not raw:
         return None
-    if raw not in COMPUTE_KINDS:
-        raise SystemExit("SMAUG_COMPUTE must be bf16, fp32, or int8")
+    if raw == "int8":
+        # The quantized linears drop the token signal the detector reads, and the
+        # human prior then labels generated text as human.
+        logger.warning("SMAUG_COMPUTE=int8 labels generated text as human; using fp32")
+        return "fp32"
+    if raw not in ("bf16", "fp32"):
+        raise SystemExit("SMAUG_COMPUTE must be bf16 or fp32")
     return raw
 
 
 def apply_smaug_compute(model, kind):
-    """bf16 is the checkpoint. fp32 and int8 are for CPUs where that GEMM is faster."""
+    """bf16 is the checkpoint. fp32 runs each linear in fp32 and leaves the weights bf16."""
     if kind == "fp32":
-        model.float()
+        _fp32_linears(model)
     elif kind == "int8":
         _quantize_linears(model)
     model.smaug_compute = kind if kind in COMPUTE_KINDS else "bf16"
     return model
+
+
+def _fp32_linears(model):
+    """Keep stored weights. A CPU without bf16 multiply hardware is much faster in fp32."""
+    import torch.nn as nn
+
+    heads = {}
+    for name in ("token_head", "window_head"):
+        head = getattr(model, name, None)
+        if isinstance(head, nn.Linear):
+            heads[name] = head
+            setattr(model, name, nn.Identity())
+    found = []
+    for parent in model.modules():
+        for name, child in parent.named_children():
+            if isinstance(child, nn.Linear):
+                found.append((parent, name, child))
+    for parent, name, child in found:
+        setattr(parent, name, _Fp32Linear(child))
+    for name, head in heads.items():
+        head.float()
+        setattr(model, name, head)
+
+
+def _Fp32Linear(inner):
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+
+    class Fp32Linear(nn.Module):
+        def __init__(self, wrapped):
+            super().__init__()
+            self.inner = wrapped
+
+        def forward(self, hidden):
+            bias = self.inner.bias
+            return F.linear(
+                hidden.float(),
+                self.inner.weight.float(),
+                None if bias is None else bias.float(),
+            )
+
+    return Fp32Linear(inner)
 
 
 def _quantize_module(model):
@@ -829,16 +947,17 @@ def _load_smaug(model_id, device):
     from transformers import AutoModel, AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
-    model = _from_pretrained(AutoModel, model_id).to(device).eval()
     if tokenizer.pad_token_id is None and tokenizer.eos_token_id is not None:
         tokenizer.pad_token = tokenizer.eos_token
+    # Time the kernels before the 15 GiB weights are resident. A probe that runs
+    # after the load measures swap, and then every kernel looks the same.
     compute = "bf16"
     threads = None
     if not str(device).startswith("cuda"):
         import torch
 
         requested = _requested_compute()
-        samples = measure_runtime_samples(COMPUTE_KINDS if requested is None else (requested,))
+        samples = measure_runtime_samples(PROBE_KINDS if requested is None else (requested,))
         if requested is None:
             compute, threads = choose_smaug_runtime(samples, _mem_available())
         else:
@@ -849,16 +968,19 @@ def _load_smaug(model_id, device):
         if threads:
             threads = int(threads)
             torch.set_num_threads(threads)
-            model.smaug_threads = threads
         logger.info(
             "Smaug compute probe %s chosen %s%s",
             " ".join("%s@%s=%.0fms" % (kind, count, seconds * 1000) for kind, count, seconds in samples),
             compute,
             "" if threads is None else "@%s" % threads,
         )
-        apply_smaug_compute(model, compute)
-    else:
+    model = _from_pretrained(AutoModel, model_id).to(device).eval()
+    if threads:
+        model.smaug_threads = threads
+    if str(device).startswith("cuda"):
         model.smaug_compute = "bf16"
+    else:
+        apply_smaug_compute(model, compute)
     return tokenizer, model
 
 
