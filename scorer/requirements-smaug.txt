@@ -1,0 +1,4 @@
+numpy>=1.26
+torch
+transformers>=5.23
+accelerate

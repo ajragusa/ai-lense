@@ -68,9 +68,13 @@ def _from_scored(scored, forward_ms):
         outcome.forward_ms = forward_ms
         return outcome
     ai = _ai_value(scored)
+    payload = {"ai": ai, "raw": scored.raw}
+    for key, value in (getattr(scored, "extra", None) or {}).items():
+        if key not in payload and key != "reason":
+            payload[key] = value
     return ScoreOutcome(
         200,
-        {"ai": ai, "raw": scored.raw},
+        payload,
         "score",
         scored.token_count,
         ai,
@@ -553,25 +557,63 @@ def _worker_settings(gpu_resident=False):
     return workers, threads
 
 
-def _mesmer_requested(model_path):
+def _forward_kind(model_path):
+    """Which scorer to load. An explicit SCORER_FORWARD wins over the file name."""
     flag = os.environ.get("SCORER_FORWARD", "").strip().lower()
-    if flag == "mesmer":
-        return True
     if flag in ("llama", "gguf", "curvature"):
-        return False
-    lowered = model_path.lower()
+        return "llama"
+    if flag in ("mesmer", "smaug"):
+        return flag
+    lowered = (model_path or "").lower()
     if lowered.endswith(".gguf"):
-        return False
+        return "llama"
+    if "smaug" in lowered or "ai-text-detector" in lowered:
+        return "smaug"
     if "mesmer" in lowered:
-        return True
-    config = os.path.join(model_path, "config.json")
-    if os.path.isfile(config):
+        return "mesmer"
+    config = os.path.join(model_path, "config.json") if model_path else ""
+    if config and os.path.isfile(config):
         try:
             with open(config, encoding="utf-8") as handle:
-                return "detector" in json.load(handle)
+                data = json.load(handle)
         except (OSError, json.JSONDecodeError):
-            return False
-    return False
+            return "llama"
+        if data.get("model_type") == "ai_text_detector":
+            return "smaug"
+        if "detector" in data:
+            return "mesmer"
+    return "llama"
+
+
+def _mesmer_requested(model_path):
+    return _forward_kind(model_path) == "mesmer"
+
+
+def _resolve_model_path(model_path):
+    path = (model_path or "").strip()
+    if path:
+        return path
+    flag = os.environ.get("SCORER_FORWARD", "").strip().lower()
+    if flag == "mesmer":
+        return "mesmertech/mesmer-ai-detector-4b"
+    if flag == "smaug":
+        from scorer.smaug import DEFAULT_MODEL
+
+        return DEFAULT_MODEL
+    return ""
+
+
+def _smaug_batch():
+    raw = os.environ.get("SMAUG_BATCH", "").strip()
+    if not raw:
+        return 8
+    try:
+        batch = int(raw)
+    except ValueError:
+        raise SystemExit("SMAUG_BATCH must be a whole number")
+    if batch < 1:
+        raise SystemExit("SMAUG_BATCH must be at least 1")
+    return batch
 
 
 def _env_flag(name):
@@ -582,7 +624,8 @@ def _load_model(model_path):
     from scorer.forward import ForwardPool, LlamaForward, MesmerForward
     from scorer.forward import gpu_device_present, gpu_offload_supported, resolve_gpu_layers
 
-    if _mesmer_requested(model_path):
+    kind = _forward_kind(model_path)
+    if kind == "mesmer":
         budget = os.environ.get("MESMER_TOKENS_PER_BATCH", "").strip()
         forward = MesmerForward(
             model_path,
@@ -597,6 +640,18 @@ def _load_model(model_path):
                 "SCORER_WORKERS is ignored for Mesmer; one model uses all %s cores",
                 getattr(forward, "threads", workers),
             )
+    elif kind == "smaug":
+        from scorer.smaug import SmaugForward
+
+        forward = SmaugForward(
+            model_path,
+            device=os.environ.get("SMAUG_DEVICE", "").strip() or None,
+            batch_size=_smaug_batch(),
+        )
+        workers = 1
+        gpu_layers = 0
+        if os.environ.get("SCORER_WORKERS", "").strip():
+            logger.info("SCORER_WORKERS is ignored for Smaug; one copy scores a request")
     else:
         gpu_layers = resolve_gpu_layers(_optional_int("SCORER_GPU_LAYERS"), gpu_offload_supported(), gpu_device_present())
         workers, threads = _worker_settings(gpu_resident=gpu_layers != 0)
@@ -608,10 +663,8 @@ def _load_model(model_path):
 
 
 def main():
-    model_path = os.environ.get("MODEL_PATH", "").strip()
     token = os.environ.get("SCORER_TOKEN", "")
-    if not model_path and os.environ.get("SCORER_FORWARD", "").strip().lower() == "mesmer":
-        model_path = "mesmertech/mesmer-ai-detector-4b"
+    model_path = _resolve_model_path(os.environ.get("MODEL_PATH", ""))
     if not model_path:
         raise SystemExit("MODEL_PATH is not set")
     os.environ["OTEL_SERVICE_NAME"] = "ai-lens-scorer"
