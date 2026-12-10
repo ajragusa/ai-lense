@@ -5,7 +5,7 @@ import threading
 
 import numpy as np
 
-MIN_SCORE_TOKENS = 100
+MIN_SCORE_TOKENS = 60
 
 
 class ContextTooLong(Exception):

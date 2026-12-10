@@ -33,29 +33,83 @@
     return "ai-lens-" + band;
   }
 
+  const GROUP_MIN_WORDS = 160;
+  const GROUP_MAX_WORDS = 280;
+  const MIN_PAGE_COVERAGE = 0.5;
+
+  function wordCount(text) {
+    const found = String(text || "").match(/\S+/g);
+    return found ? found.length : 0;
+  }
+
+  function scoreGroups(passages) {
+    const groups = [];
+    let current = [];
+    let count = 0;
+    function flush() {
+      if (current.length === 0) return;
+      groups.push(current);
+      current = [];
+      count = 0;
+    }
+    (passages || []).forEach((passage) => {
+      const words = wordCount(passage && passage.text);
+      if (current.length > 0 && count >= GROUP_MIN_WORDS && count + words > GROUP_MAX_WORDS) flush();
+      current.push(passage);
+      count += words;
+      if (count >= GROUP_MAX_WORDS) flush();
+    });
+    if (current.length > 0 && groups.length > 0 && count < GROUP_MIN_WORDS) {
+      const previous = groups[groups.length - 1];
+      const previousWords = previous.reduce((sum, passage) => sum + wordCount(passage.text), 0);
+      if (previousWords + count <= GROUP_MAX_WORDS + 40) {
+        groups[groups.length - 1] = previous.concat(current);
+        current = [];
+      }
+    }
+    if (current.length > 0) groups.push(current);
+    return groups;
+  }
+
+  function expandScores(groups, results) {
+    const rows = [];
+    const list = Array.isArray(results) ? results : null;
+    (groups || []).forEach((group, index) => {
+      const result = list && index < list.length && list[index] ? list[index] : { kind: "unavailable" };
+      group.forEach(() => rows.push(result));
+    });
+    return rows;
+  }
+
   function pageShare(passages, results) {
+    let totalChars = 0;
     let scoredChars = 0;
     let weighted = 0;
     let scoredCount = 0;
     let likelyCount = 0;
-    (passages || []).forEach((passage, index) => {
+    const list = passages || [];
+    list.forEach((passage, index) => {
+      const weight = passage && passage.text ? passage.text.length : 0;
+      totalChars += weight;
       const result = results && results[index];
       if (!result || result.kind !== "score") return;
-      const weight = passage && passage.text ? passage.text.length : 0;
       if (weight === 0) return;
       scoredChars += weight;
       weighted += weight * result.ai;
       scoredCount += 1;
       if (isLikely(result)) likelyCount += 1;
     });
-    if (scoredChars === 0) {
-      return { percent: null, likelyCount: 0, scoredCount: 0 };
-    }
-    return {
-      percent: Math.round((weighted / scoredChars) * 100),
+    const coverage = totalChars === 0 ? 0 : scoredChars / totalChars;
+    const share = {
+      percent: null,
       likelyCount: likelyCount,
       scoredCount: scoredCount,
+      totalCount: list.length,
+      coverage: coverage,
     };
+    if (scoredChars === 0 || coverage < MIN_PAGE_COVERAGE) return share;
+    share.percent = Math.round((weighted / scoredChars) * 100);
+    return share;
   }
 
   function badgeView(percent) {
@@ -328,6 +382,8 @@
     isLikely: isLikely,
     scoreLabel: scoreLabel,
     pageShare: pageShare,
+    scoreGroups: scoreGroups,
+    expandScores: expandScores,
     badgeView: badgeView,
     freshPassages: freshPassages,
     paintLikely: paintLikely,
