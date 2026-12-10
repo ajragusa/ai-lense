@@ -339,6 +339,12 @@ def make_handler(app):
             if declared <= 0:
                 return ScoreOutcome(400, {"reason": "bad request"}, "error", None, None, None, None)
             if declared > MAX_BODY:
+                # A body just over the limit is drained so the client can read the 413.
+                # A huge Content-Length is dropped instead of being buffered.
+                if declared <= MAX_BODY + 65536:
+                    self.rfile.read(declared)
+                else:
+                    self.close_connection = True
                 return ScoreOutcome(413, {"reason": "body too large"}, "error", None, None, None, None)
             if not bearer_ok(self.headers.get("Authorization"), app.token):
                 return ScoreOutcome(401, {"reason": "unauthorized"}, "unauthorized", None, None, None, None)
@@ -489,13 +495,14 @@ def main():
     app = build_app(forward, token, forward.model_name, tracer, metrics)
     server = ThreadingHTTPServer(("0.0.0.0", 8787), make_handler(app))
     logger.info(
-        "listening on 8787 model=%s workers=%s threads=%s gpu_layers=%s frozen_int8=%s compute=%s",
+        "listening on 8787 model=%s workers=%s threads=%s gpu_layers=%s frozen_int8=%s compute=%s fast_delta=%s",
         forward.model_name,
         workers,
         getattr(forward, "threads", 0),
         gpu_layers,
         getattr(forward, "frozen_linears", 0),
         getattr(forward, "compute", "n/a"),
+        getattr(forward, "fast_delta", False),
     )
     server.serve_forever()
 

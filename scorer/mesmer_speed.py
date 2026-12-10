@@ -1,5 +1,6 @@
 import logging
 import os
+import sys
 import time
 
 logger = logging.getLogger("ai-lens-scorer")
@@ -72,7 +73,30 @@ def room_to_expand(extra_bytes, available_bytes, margin=512 * 1024 * 1024):
     return available_bytes >= extra_bytes + margin
 
 
+def read_meminfo(text):
+    """Bytes by field. MemAvailable includes cache the kernel can reclaim."""
+    info = {}
+    for line in text.splitlines():
+        key, _, rest = line.partition(":")
+        parts = rest.split()
+        if not parts:
+            continue
+        try:
+            info[key] = int(parts[0]) * 1024
+        except ValueError:
+            continue
+    return info
+
+
 def available_ram():
+    try:
+        with open("/proc/meminfo", encoding="ascii") as handle:
+            info = read_meminfo(handle.read())
+    except OSError:
+        info = {}
+    available = info.get("MemAvailable")
+    if available:
+        return available
     page = os.sysconf("SC_PAGE_SIZE")
     return os.sysconf("SC_AVPHYS_PAGES") * page
 
@@ -203,6 +227,64 @@ def _uses_cuda(detector, modules):
     return any(getattr(module.weight, "is_cuda", False) for module in modules)
 
 
+def _delta_rule(detector):
+    """The eager recurrence. A file-loaded detector is not always in sys.modules."""
+    globals_ = getattr(getattr(type(detector), "__init__", None), "__globals__", {})
+    rule = globals_.get("torch_chunk_gated_delta_rule")
+    if rule is not None:
+        return rule
+    for name in ("mesmer_detector", type(detector).__module__):
+        module = sys.modules.get(name)
+        rule = getattr(module, "torch_chunk_gated_delta_rule", None) if module else None
+        if rule is not None:
+            return rule
+    return None
+
+
+def _cpu_kernels(detector):
+    if str(getattr(detector, "device", "cpu")).startswith("cuda"):
+        return []
+    if getattr(detector, "kernels", "torch") == "fla":
+        return []
+    layers = getattr(getattr(detector, "backbone", None), "layers", None)
+    found = []
+    seen = set()
+    for layer in layers or []:
+        kernel = getattr(getattr(layer, "mixer", None), "k", None)
+        if kernel is None or not hasattr(kernel, "delta") or id(kernel) in seen:
+            continue
+        seen.add(id(kernel))
+        found.append(kernel)
+    return found
+
+
+def install_fast_delta(detector):
+    """Compile the CPU gated-delta recurrence. The eager kernel stays if that cannot be built."""
+    kernels = _cpu_kernels(detector)
+    rule = _delta_rule(detector) if kernels else None
+    if not kernels or rule is None:
+        return False
+    import torch
+
+    compiled = torch.compile(rule)
+
+    def delta(*args, **kwargs):
+        with torch.autocast(device_type=args[0].device.type, enabled=False):
+            return compiled(*args, **kwargs)
+
+    detector._eager_deltas = [(kernel, kernel.delta) for kernel in kernels]
+    for kernel in kernels:
+        kernel.delta = delta
+    detector.fast_delta = True
+    return True
+
+
+def restore_eager_delta(detector):
+    for kernel, original in getattr(detector, "_eager_deltas", ()):
+        kernel.delta = original
+    detector.fast_delta = False
+
+
 def prepare_mesmer(detector, int8):
     import gc
 
@@ -231,5 +313,13 @@ def prepare_mesmer(detector, int8):
             install_fp32_linears(backbone)
             compute = "fp32"
     detector.compute = compute
-    detector.predict([WARMUP_TEXT])
+    hooked = install_fast_delta(detector)
+    try:
+        detector.predict([WARMUP_TEXT])
+    except Exception:
+        if not hooked:
+            raise
+        logger.warning("mesmer compiled recurrence failed; using the eager kernel")
+        restore_eager_delta(detector)
+        detector.predict([WARMUP_TEXT])
     return threads, frozen
