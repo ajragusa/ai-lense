@@ -7,11 +7,11 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from scorer.curvature import ai_from_raw
+from scorer.forward import MIN_SCORE_TOKENS as SHORT_TOKENS
 from scorer.forward import ContextTooLong
 from scorer.gate import PassGate
 
 MAX_BODY = 1024 * 1024
-SHORT_TOKENS = 100
 logger = logging.getLogger("ai-lens-scorer")
 
 
@@ -234,7 +234,11 @@ def _score_many(app, texts):
     def run(text):
         return _score_one(app, text, record=True)
 
-    if len(texts) == 1 or workers <= 1:
+    can_overlap = bool(getattr(app.forward, "overlap", False))
+    if len(texts) == 1 or (workers <= 1 and not can_overlap):
+        return [run(text) for text in texts]
+    slots = min(len(texts), max(workers, 1) * 2)
+    if slots <= 1:
         return [run(text) for text in texts]
     try:
         from opentelemetry import context as otel_context
@@ -251,7 +255,7 @@ def _score_many(app, texts):
         finally:
             otel_context.detach(token)
 
-    with ThreadPoolExecutor(max_workers=min(workers, len(texts))) as executor:
+    with ThreadPoolExecutor(max_workers=slots) as executor:
         futures = [executor.submit(bound, text) for text in texts]
         return [future.result() for future in futures]
 
@@ -320,7 +324,17 @@ def build_app(forward, token, model_name, tracer=None, metrics=None):
     )
 
 
-def _worker_settings():
+def _optional_int(name):
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        raise SystemExit(name + " must be a whole number")
+
+
+def _worker_settings(gpu_resident=False):
     cpus = os.cpu_count() or 1
     raw = os.environ.get("SCORER_WORKERS", "").strip()
     if raw:
@@ -330,6 +344,8 @@ def _worker_settings():
             raise SystemExit("SCORER_WORKERS must be a whole number")
         if workers < 1:
             raise SystemExit("SCORER_WORKERS must be at least 1")
+    elif gpu_resident:
+        workers = 1
     else:
         workers = max(1, min(4, cpus))
     threads = max(1, cpus // workers)
@@ -370,6 +386,7 @@ def main():
         raise SystemExit("MODEL_PATH is not set")
     os.environ["OTEL_SERVICE_NAME"] = "ai-lens-scorer"
     from scorer.forward import ForwardPool, LlamaForward, MesmerForward
+    from scorer.forward import gpu_device_present, gpu_offload_supported, resolve_gpu_layers
     from scorer.telemetry import build_telemetry
 
     if _mesmer_requested(model_path):
@@ -381,14 +398,18 @@ def main():
             tokens_per_batch=int(budget) if budget else None,
         )
         workers = 1
+        gpu_layers = 0
     else:
-        workers, threads = _worker_settings()
-        forwards = [LlamaForward(model_path, n_threads=threads) for _ in range(workers)]
+        gpu_layers = resolve_gpu_layers(_optional_int("SCORER_GPU_LAYERS"), gpu_offload_supported(), gpu_device_present())
+        workers, threads = _worker_settings(gpu_resident=gpu_layers != 0)
+        forwards = [
+            LlamaForward(model_path, n_threads=threads, n_gpu_layers=gpu_layers) for _ in range(workers)
+        ]
         forward = forwards[0] if workers == 1 else ForwardPool(forwards)
     tracer, metrics = build_telemetry()
     app = build_app(forward, token, forward.model_name, tracer, metrics)
     server = ThreadingHTTPServer(("0.0.0.0", 8787), make_handler(app))
-    logger.info("listening on 8787 model=%s workers=%s", forward.model_name, workers)
+    logger.info("listening on 8787 model=%s workers=%s gpu_layers=%s", forward.model_name, workers, gpu_layers)
     server.serve_forever()
 
 
