@@ -177,6 +177,7 @@ class MesmerForward:
             kwargs["tokens_per_batch"] = tokens_per_batch
         self.detector = detector_cls.from_pretrained(model, **kwargs)
         self.threads, self.frozen_linears = prepare_mesmer(self.detector, int8)
+        self.compute = getattr(self.detector, "compute", "bf16")
         self.kernels = str(getattr(self.detector, "kernels", ""))
         device_name = str(getattr(self.detector, "device", ""))
         if device_name.startswith("cuda") and self.kernels != "fla":

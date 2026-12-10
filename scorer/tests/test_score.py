@@ -1,6 +1,8 @@
 import json
 import logging
 import os
+import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -26,6 +28,8 @@ from scorer.mesmer_speed import (
     configure_threads,
     dequant_rows,
     freeze_quantized_linears,
+    install_fp32_linear,
+    prefer_fp32,
     prepare_mesmer,
     room_to_expand,
 )
@@ -512,6 +516,194 @@ class MesmerSpeedTests(unittest.TestCase):
         self.assertTrue(room_to_expand(1000, 1000 + margin))
         self.assertFalse(room_to_expand(1000, 1000 + margin - 1))
 
+    def test_fp32_is_chosen_only_when_it_is_clearly_faster(self):
+        self.assertTrue(prefer_fp32(1.6, 1.0))
+        self.assertFalse(prefer_fp32(1.5, 1.0))
+        self.assertFalse(prefer_fp32(1.0, 2.0))
+
+    def test_fp32_linear_matches_the_rounded_product(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch is not installed")
+
+        class Layer(torch.nn.Module):
+            def __init__(self, weight, scale):
+                super().__init__()
+                self.weight = weight
+                self.scale = scale
+
+            def forward(self, activations):
+                weight = self.weight if self.scale is None else dequant_rows(self.weight, self.scale)
+                return torch.nn.functional.linear(activations, weight)
+
+        generator = torch.Generator().manual_seed(1)
+        bf16 = Layer(torch.randn(8, 4, dtype=torch.bfloat16, generator=generator), None)
+        install_fp32_linear(bf16)
+        activations = torch.randn(2, 5, 4, dtype=torch.bfloat16, generator=generator)
+        with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+            got = bf16(activations)
+        expect = torch.nn.functional.linear(activations.float(), bf16.weight.float()).to(torch.bfloat16)
+        self.assertTrue(torch.equal(got, expect))
+        self.assertEqual(bf16.weight.dtype, torch.bfloat16)
+
+        packed = torch.randint(-20, 20, (6, 4), dtype=torch.int8, generator=generator)
+        scale = torch.rand(6, generator=generator) * 0.02 + 0.001
+        int8 = Layer(packed, scale)
+        install_fp32_linear(int8)
+        with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+            got = int8(activations)
+        decoded = dequant_rows(packed, scale)
+        expect = torch.nn.functional.linear(activations.float(), decoded.float()).to(torch.bfloat16)
+        self.assertTrue(torch.equal(got, expect))
+        self.assertEqual(int8.weight.dtype, torch.int8)
+        self.assertIsNotNone(int8.scale)
+
+    def test_cuda_keeps_the_bf16_linears(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch is not installed")
+
+        import scorer.mesmer_speed as speed
+
+        class Backbone(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.proj = torch.nn.Module()
+                self.proj.weight = torch.ones(4, 4, dtype=torch.bfloat16)
+                self.proj.scale = None
+
+        class Detector:
+            def __init__(self):
+                self.backbone = Backbone()
+                self.device = "cuda"
+                self.calls = []
+
+            def predict(self, texts):
+                self.calls.append(list(texts))
+
+        detector = Detector()
+        original = speed.fp32_linear_is_faster
+        speed.fp32_linear_is_faster = lambda: True
+        try:
+            _threads, frozen = speed.prepare_mesmer(detector, int8=False)
+        finally:
+            speed.fp32_linear_is_faster = original
+        self.assertEqual(frozen, 0)
+        self.assertEqual(detector.compute, "bf16")
+        self.assertFalse(getattr(detector.backbone.proj, "_fp32_linear", False))
+
+    def test_page_linears_finish_within_a_minute_without_fast_bf16(self):
+        """The Scotty post is 4 groups. On AVX2, bf16 linears of that page exceed a minute."""
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch is not installed")
+        del torch
+        mkldnn = __import__("torch").backends.mkldnn
+        if not mkldnn.is_available():
+            self.skipTest("mkldnn is not available")
+
+        script = r"""
+import time
+import torch
+import torch.nn.functional as F
+from scorer.mesmer_speed import (
+    PAGE_K, PAGE_M, PAGE_N, PAGE_PROJECTIONS,
+    configure_threads, install_fp32_linear, measure_linear_pair, prefer_fp32,
+)
+
+configure_threads()
+bf16_s, fp32_s = measure_linear_pair()
+chosen = prefer_fp32(bf16_s, fp32_s)
+
+def residual_drift():
+    generator = torch.Generator().manual_seed(3)
+    hidden = torch.randn(32, 256, dtype=torch.bfloat16, generator=generator)
+    weights = [(torch.randn(256, 256, generator=generator) / 16).to(torch.bfloat16) for _ in range(8)]
+
+    def run(fp32):
+        state = hidden
+        for weight in weights:
+            if fp32:
+                with torch.autocast(device_type="cpu", enabled=False):
+                    step = F.linear(state.float(), weight.float()).to(torch.bfloat16)
+            else:
+                with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+                    step = F.linear(state, weight)
+            state = state + F.silu(step)
+        return state
+
+    left, right = run(False), run(True)
+    delta = (left.float() - right.float()).abs()
+    scale = left.float().abs().mean().clamp(min=1e-6)
+    return float(delta.max()), float(delta.mean() / scale)
+
+class Layer(torch.nn.Module):
+    def __init__(self, weight):
+        super().__init__()
+        self.weight = weight
+        self.scale = None
+
+    def forward(self, activations):
+        return F.linear(activations, self.weight)
+
+def page_seconds(fp32):
+    generator = torch.Generator().manual_seed(1)
+    layer = Layer(torch.randn(PAGE_N, PAGE_K, dtype=torch.bfloat16, generator=generator))
+    activations = torch.randn(PAGE_M, PAGE_K, dtype=torch.bfloat16, generator=generator)
+    if fp32:
+        install_fp32_linear(layer)
+
+    def run():
+        with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+            return layer(activations)
+
+    run()
+    best = None
+    for _ in range(2):
+        started = time.perf_counter()
+        run()
+        sample = time.perf_counter() - started
+        best = sample if best is None else min(best, sample)
+    return best
+
+drift_max, drift_rel = residual_drift() if chosen else (0.0, 0.0)
+page = page_seconds(chosen)
+print("chosen", int(chosen))
+print("bf16_probe", round(bf16_s, 6))
+print("fp32_probe", round(fp32_s, 6))
+print("page", round(page, 6))
+print("budget", round(page * PAGE_PROJECTIONS, 3))
+print("drift_max", round(drift_max, 6))
+print("drift_rel", round(drift_rel, 6))
+"""
+        env = os.environ.copy()
+        env["ONEDNN_MAX_CPU_ISA"] = "AVX2"
+        completed = subprocess.run(
+            [sys.executable, "-c", script],
+            env=env,
+            cwd=os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        values = {}
+        for line in completed.stdout.splitlines():
+            key, _, raw = line.partition(" ")
+            if key in ("chosen", "bf16_probe", "fp32_probe", "page", "budget", "drift_max", "drift_rel"):
+                values[key] = raw
+        self.assertEqual(set(values), {"chosen", "bf16_probe", "fp32_probe", "page", "budget", "drift_max", "drift_rel"})
+        chosen = values["chosen"] == "1"
+        self.assertEqual(chosen, prefer_fp32(float(values["bf16_probe"]), float(values["fp32_probe"])))
+        budget = float(values["budget"])
+        self.assertLess(budget, 60.0, completed.stdout)
+        if chosen:
+            self.assertLess(float(values["drift_max"]), 0.25, completed.stdout)
+            self.assertLess(float(values["drift_rel"]), 0.001, completed.stdout)
+
     def test_expanded_projection_is_faster_than_dequant_every_call(self):
         try:
             import torch
@@ -570,6 +762,8 @@ class MesmerSpeedTests(unittest.TestCase):
             + format(frozen_call * 1000, ".2f")
             + " ms",
         )
+
+
 
 
 class HttpTests(unittest.TestCase):
