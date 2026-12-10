@@ -561,7 +561,7 @@ def main():
     app = build_app(forward, token, forward.model_name, tracer, metrics)
     server = ThreadingHTTPServer(("0.0.0.0", 8787), make_handler(app))
     logger.info(
-        "listening on 8787 model=%s workers=%s threads=%s gpu_layers=%s frozen_int8=%s compute=%s fast_delta=%s",
+        "listening on 8787 model=%s workers=%s threads=%s gpu_layers=%s frozen_int8=%s compute=%s fast_delta=%s device=%s",
         forward.model_name,
         workers,
         getattr(forward, "threads", 0),
@@ -569,6 +569,7 @@ def main():
         getattr(forward, "frozen_linears", 0),
         getattr(forward, "compute", "n/a"),
         getattr(forward, "fast_delta", False),
+        getattr(forward, "device", "n/a"),
     )
     server.serve_forever()
 
