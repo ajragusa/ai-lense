@@ -233,7 +233,12 @@ test("the page badge is the length-weighted average score", () => {
   assert.equal(share.percent, 55);
   assert.equal(share.likelyCount, 1);
   assert.equal(share.scoredCount, 2);
-  assert.equal(pageShare([{ text: "hello" }], [{ kind: "reason", reason: "not enough to score" }]).percent, null);
+  const short = pageShare([{ text: "hello" }], [{ kind: "reason", reason: "not enough to score" }]);
+  assert.equal(short.percent, null);
+  assert.equal(short.reason, "not enough to score");
+  const failed = pageShare([{ text: "hello" }], [{ kind: "unavailable", reason: "http 500" }]);
+  assert.equal(failed.percent, null);
+  assert.equal(failed.reason, undefined);
   const scoredBit = "a".repeat(80);
   const unscored = "b".repeat(400);
   const partial = pageShare(
@@ -245,6 +250,7 @@ test("the page badge is the length-weighted average score", () => {
     ]
   );
   assert.equal(partial.percent, null);
+  assert.equal(partial.reason, undefined);
   assert.equal(partial.scoredCount, 2);
   assert.equal(partial.totalCount, 3);
   assert.equal(scoreLabel(25), "75% Human");
@@ -282,6 +288,19 @@ test("the page badge is the length-weighted average score", () => {
   assert.equal(waiting.classList.contains("ai-lens-waiting"), true);
   assert.equal(waiting.querySelector(".ai-lens-spinner").className, "ai-lens-spinner");
   assert.match(css, /@keyframes ai-lens-spin/);
+  const note = paintBadge(document, short);
+  assert.equal(note, document.getElementById("ai-lens-badge"));
+  assert.equal(note.textContent, "not enough to score");
+  assert.equal(note.classList.contains("grey"), true);
+  assert.equal(note.classList.contains("ai-lens-waiting"), false);
+  assert.equal(note.querySelector(".ai-lens-spinner"), null);
+  assert.equal(article.contains(note), false);
+  assert.match(css, /#ai-lens-badge\.grey[\s\S]*#eeeeee/);
+  assert.match(css, /#ai-lens-badge\.grey[\s\S]*nowrap/);
+  paintBadge(document, partial);
+  assert.equal(document.getElementById("ai-lens-badge"), null);
+  paintBadge(document, failed);
+  assert.equal(document.getElementById("ai-lens-badge"), null);
   clearMarks(document);
   assert.equal(document.getElementById("ai-lens-badge"), null);
 });

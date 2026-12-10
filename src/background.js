@@ -28,7 +28,7 @@ if (typeof importScripts === "function") {
     return globalThis.AILens;
   }
 
-  function showPageBadge(chromeApi, tabId, percent) {
+  function showPageBadge(chromeApi, tabId, percent, reason) {
     if (tabId == null || !chromeApi.action || !chromeApi.action.setBadgeText) return;
     const view = marksApi().badgeView(percent);
     chromeApi.action.setBadgeText({ text: view.text, tabId: tabId });
@@ -36,8 +36,9 @@ if (typeof importScripts === "function") {
       chromeApi.action.setBadgeBackgroundColor({ color: view.color, tabId: tabId });
     }
     if (chromeApi.action.setTitle) {
+      const label = view.label || (reason === "not enough to score" ? reason : "");
       chromeApi.action.setTitle({
-        title: view.label ? "AI Lens " + view.label : "AI Lens",
+        title: label ? "AI Lens " + label : "AI Lens",
         tabId: tabId,
       });
     }
@@ -151,7 +152,7 @@ if (typeof importScripts === "function") {
       }
       if (message.type === "page-badge") {
         const tabId = _sender && _sender.tab ? _sender.tab.id : undefined;
-        showPageBadge(chromeApi, tabId, message.percent);
+        showPageBadge(chromeApi, tabId, message.percent, message.reason);
       }
     });
     if (chromeApi.storage && chromeApi.storage.onChanged) {
