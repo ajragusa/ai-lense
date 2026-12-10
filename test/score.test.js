@@ -74,6 +74,19 @@ test("a chat reply can score every passage in one list", () => {
   assert.equal(interpretList(500, "", 2), null);
 });
 
+test("a Smaug reply keeps its ai and ignores the verdict fields", () => {
+  const body = JSON.stringify({
+    ai: 0.6,
+    raw: 0,
+    verdict: "Mixed",
+    share: { human: 0, ai_assisted: 1, ai_generated: 0 },
+    segments: [{ label: "ai_assisted", start: 0, end: 40, confidence: 0.9 }],
+  });
+  const result = interpret(200, body);
+  assert.equal(result.kind, "score");
+  assert.equal(result.ai, 0.6);
+});
+
 test("a body with only the short-passage reason has no ai", () => {
   const short = interpret(200, JSON.stringify({ reason: "not enough to score" }));
   assert.equal(short.kind, "reason");

@@ -34,10 +34,12 @@ def too_small(text, minimum=MIN_SCORE_TOKENS):
 
 
 class ForwardResult:
-    def __init__(self, token_count, raw, ai=None):
+    def __init__(self, token_count, raw, ai=None, extra=None):
         self.token_count = token_count
         self.raw = raw
         self.ai = ai
+        # JSON fields the scorer adds beside ai and raw. Smaug puts the verdict here.
+        self.extra = extra
 
 
 def ai_from_mesmer(probs):

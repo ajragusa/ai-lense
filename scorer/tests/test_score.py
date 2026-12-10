@@ -36,7 +36,17 @@ from scorer.mesmer_speed import (
     read_meminfo,
     room_to_expand,
 )
-from scorer.server import MAX_BODY, _mesmer_requested, _score_many, _worker_settings, build_app
+from scorer.server import (
+    MAX_BODY,
+    _forward_kind,
+    _mesmer_requested,
+    _resolve_model_path,
+    _score_many,
+    _smaug_batch,
+    _worker_settings,
+    build_app,
+)
+from scorer.smaug import MIN_WORDS, SmaugForward, _from_pretrained, ai_from_smaug, choose_smaug_device
 from scorer.spans import install
 from scorer.telemetry import build_telemetry, flush, shutdown
 
@@ -194,6 +204,19 @@ class CurvatureTests(unittest.TestCase):
         self.assertAlmostEqual(ai_from_mesmer([0.02, 0.97, 0.01]), 0.98)
         self.assertEqual(ai_from_mesmer([1.0, 0.0, 0.0]), 0.0)
         self.assertEqual(ai_from_mesmer([0.0, 0.2, 0.8]), 1.0)
+
+    def test_smaug_score_puts_assisted_in_the_middle_band(self):
+        human = {"human": 1.0, "ai_assisted": 0.0, "ai_generated": 0.0}
+        assisted = {"human": 0.0, "ai_assisted": 1.0, "ai_generated": 0.0}
+        generated = {"human": 0.0, "ai_assisted": 0.0, "ai_generated": 1.0}
+        mixed = {"human": 0.05, "ai_assisted": 0.05, "ai_generated": 0.9}
+        self.assertEqual(ai_from_smaug(human), 0.0)
+        self.assertAlmostEqual(ai_from_smaug(assisted), 0.6)
+        self.assertEqual(ai_from_smaug(generated), 1.0)
+        self.assertAlmostEqual(ai_from_smaug(mixed), 0.93)
+        self.assertEqual(ai_from_smaug({"ai_generated": 0.9, "ai_assisted": 0.9}), 1.0)
+        self.assertEqual(ai_from_smaug(None), 0.0)
+        self.assertEqual(MIN_WORDS, 50)
 
 
 class ForwardSpeedTests(unittest.TestCase):
@@ -1146,6 +1169,176 @@ class HttpTests(unittest.TestCase):
         self.assertFalse(_mesmer_requested("/tmp/model.gguf"))
         self.assertTrue(_mesmer_requested("mesmertech/mesmer-ai-detector-4b"))
 
+    def test_smaug_reply_keeps_the_verdict_and_skips_short_text(self):
+        class Model:
+            def __init__(self):
+                self.texts = []
+                self.batches = []
+
+            def analyze(self, text, tokenizer, batch_size=8):
+                self.texts.append(text)
+                self.batches.append(batch_size)
+                if "assisted" in text:
+                    return {
+                        "verdict": "Mixed",
+                        "share": {"human": 0.0, "ai_assisted": 1.0, "ai_generated": 0.0},
+                        "segments": [{"label": "ai_assisted", "start": 0, "end": 12, "confidence": 0.9}],
+                        "words": 60,
+                        "tokens": 80,
+                        "short": False,
+                        "text_scored": text,
+                    }
+                return {
+                    "verdict": "AI",
+                    "share": {"human": 0.05, "ai_assisted": 0.05, "ai_generated": 0.9},
+                    "segments": [
+                        {"label": "human", "start": 0, "end": 4, "confidence": 0.4},
+                        "skip-me",
+                        {"label": "ai_generated", "start": 5, "end": 5},
+                    ],
+                    "words": 80,
+                    "tokens": 40,
+                    "short": False,
+                    "truncated": True,
+                    "text_scored": text,
+                }
+
+        forward = SmaugForward.__new__(SmaugForward)
+        forward.model = Model()
+        forward.tokenizer = object()
+        forward.batch_size = 4
+        forward.workers = 1
+        forward.model_name = "Smaug-AI-Text-Detector-E4B"
+        stop(self.server)
+        self.server = None
+        app = build_app(forward, TOKEN, forward.model_name)
+        server = app.serve("127.0.0.1", 0)
+        try:
+            assisted = "assisted " * 60
+            generated = "UNIQUE_SMAUG_PASSAGE " * 60
+            short = "tiny " * 49
+            status, one = post(server.server_address[1], {"text": assisted.strip()})
+            self.assertEqual(status, 200)
+            self.assertAlmostEqual(one["ai"], 0.6)
+            self.assertEqual(one["raw"], 0.0)
+            self.assertEqual(one["verdict"], "Mixed")
+            self.assertEqual(one["share"]["ai_assisted"], 1.0)
+            self.assertEqual(one["segments"], [{"label": "ai_assisted", "start": 0, "end": 12, "confidence": 0.9}])
+            self.assertNotIn("text_scored", one)
+            self.assertNotIn(assisted.strip(), json.dumps(one))
+            status, payload = post(
+                server.server_address[1],
+                {"texts": [generated.strip(), short.strip(), assisted.strip()]},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(len(forward.model.texts), 3)
+            self.assertNotIn(short.strip(), forward.model.texts)
+            self.assertEqual(forward.model.batches, [4, 4, 4])
+            self.assertAlmostEqual(payload[0]["ai"], 0.93)
+            self.assertEqual(payload[0]["raw"], 0.9)
+            self.assertEqual(payload[0]["verdict"], "AI")
+            self.assertTrue(payload[0]["truncated"])
+            self.assertEqual(payload[0]["segments"], [{"label": "human", "start": 0, "end": 4, "confidence": 0.4}])
+            self.assertNotIn("UNIQUE_SMAUG_PASSAGE", json.dumps(payload[0]))
+            self.assertEqual(payload[1], {"reason": "not enough to score"})
+            self.assertAlmostEqual(payload[2]["ai"], 0.6)
+        finally:
+            stop(server)
+
+    def test_smaug_path_follows_the_flag_and_the_model_name(self):
+        previous = os.environ.get("SCORER_FORWARD")
+        os.environ["SCORER_FORWARD"] = "smaug"
+        try:
+            self.assertEqual(_forward_kind("/tmp/model.gguf"), "smaug")
+            self.assertEqual(_resolve_model_path(""), "abacusai/Smaug-AI-Text-Detector-E4B")
+            self.assertFalse(_mesmer_requested("abacusai/Smaug-AI-Text-Detector-E4B"))
+        finally:
+            if previous is None:
+                os.environ.pop("SCORER_FORWARD", None)
+            else:
+                os.environ["SCORER_FORWARD"] = previous
+        self.assertEqual(_forward_kind("abacusai/Smaug-AI-Text-Detector-E4B"), "smaug")
+        self.assertEqual(_forward_kind("/tmp/smaug.gguf"), "llama")
+        self.assertEqual(_forward_kind("mesmertech/mesmer-ai-detector-4b"), "mesmer")
+        self.assertEqual(_resolve_model_path("/tmp/local"), "/tmp/local")
+        os.environ["SCORER_FORWARD"] = "llama"
+        try:
+            self.assertEqual(_forward_kind("abacusai/Smaug-AI-Text-Detector-E4B"), "llama")
+        finally:
+            if previous is None:
+                os.environ.pop("SCORER_FORWARD", None)
+            else:
+                os.environ["SCORER_FORWARD"] = previous
+
+    def test_smaug_config_and_batch(self):
+        import tempfile
+
+        previous = os.environ.get("SMAUG_BATCH")
+        os.environ.pop("SMAUG_BATCH", None)
+        try:
+            self.assertEqual(_smaug_batch(), 8)
+            os.environ["SMAUG_BATCH"] = "3"
+            self.assertEqual(_smaug_batch(), 3)
+            os.environ["SMAUG_BATCH"] = "0"
+            with self.assertRaises(SystemExit):
+                _smaug_batch()
+            os.environ["SMAUG_BATCH"] = "nope"
+            with self.assertRaises(SystemExit):
+                _smaug_batch()
+        finally:
+            if previous is None:
+                os.environ.pop("SMAUG_BATCH", None)
+            else:
+                os.environ["SMAUG_BATCH"] = previous
+        with tempfile.TemporaryDirectory() as folder:
+            with open(os.path.join(folder, "config.json"), "w", encoding="utf-8") as handle:
+                json.dump({"model_type": "ai_text_detector"}, handle)
+            self.assertEqual(_forward_kind(folder), "smaug")
+        with tempfile.TemporaryDirectory() as folder:
+            with open(os.path.join(folder, "config.json"), "w", encoding="utf-8") as handle:
+                json.dump({"detector": {"kind": "mesmer"}}, handle)
+            self.assertEqual(_forward_kind(folder), "mesmer")
+        self.assertEqual(choose_smaug_device("cpu", 64 * 1024**3), "cpu")
+        self.assertEqual(choose_smaug_device(None, None), "cpu")
+        self.assertEqual(choose_smaug_device("", 20 * 1024**3), "cuda")
+        self.assertEqual(choose_smaug_device(None, 8 * 1024**3), "cpu")
+
+    def test_smaug_loader_keeps_trust_remote_code(self):
+        class First:
+            def from_pretrained(self, model_id, **kwargs):
+                self.model_id = model_id
+                self.kwargs = kwargs
+                return "loaded"
+
+        loader = First()
+        self.assertEqual(_from_pretrained(loader, "abacusai/Smaug-AI-Text-Detector-E4B"), "loaded")
+        self.assertEqual(loader.model_id, "abacusai/Smaug-AI-Text-Detector-E4B")
+        self.assertTrue(loader.kwargs["trust_remote_code"])
+        self.assertIn("dtype", loader.kwargs)
+
+        class Older:
+            def __init__(self):
+                self.calls = []
+
+            def from_pretrained(self, model_id, **kwargs):
+                self.calls.append(kwargs)
+                extra = set(kwargs) - {"trust_remote_code"}
+                if extra:
+                    raise TypeError("unexpected keyword argument '%s'" % sorted(extra)[0])
+                return "loaded"
+
+        older = Older()
+        self.assertEqual(_from_pretrained(older, "local-smaug"), "loaded")
+        self.assertTrue(all(call.get("trust_remote_code") is True for call in older.calls))
+        self.assertEqual(set(older.calls[-1]), {"trust_remote_code"})
+
+        class Broken:
+            def from_pretrained(self, model_id, **kwargs):
+                raise TypeError("model config is wrong")
+
+        with self.assertRaises(TypeError):
+            _from_pretrained(Broken(), "local-smaug")
+
     def test_empty_texts_is_400(self):
         status, payload = post(self.port, {"texts": []})
         self.assertEqual(status, 400)
@@ -1493,6 +1686,59 @@ class TelemetryTests(unittest.TestCase):
         self.assertEqual(names, ["tokenize", "predict"])
         rendered = json.dumps([dict(span.attributes) for span in memory.get_finished_spans()], default=str)
         self.assertNotIn(PASSAGE, rendered)
+
+    def test_smaug_predict_span_omits_the_passage(self):
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+        memory = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(memory))
+        tracer = provider.get_tracer("ai-lens-scorer")
+        install(tracer)
+
+        class Model:
+            def analyze(self, text, tokenizer, batch_size=8):
+                if "short" in text:
+                    return {
+                        "short": True,
+                        "tokens": 80,
+                        "verdict": "AI",
+                        "share": {"human": 0.0, "ai_assisted": 0.0, "ai_generated": 1.0},
+                        "text_scored": text,
+                    }
+                return {
+                    "verdict": "Human",
+                    "share": {"human": 1.0, "ai_assisted": 0.0, "ai_generated": 0.0},
+                    "words": 80,
+                    "tokens": 90,
+                    "short": False,
+                    "text_scored": text,
+                }
+
+        forward = SmaugForward.__new__(SmaugForward)
+        forward.model = Model()
+        forward.tokenizer = object()
+        forward.batch_size = 8
+        long = "council " * 60
+        with tracer.start_as_current_span("forward"):
+            scored = forward.run_many([long, "tiny", "short " * 60])
+        self.assertEqual(len(scored), 3)
+        self.assertEqual(scored[0].ai, 0.0)
+        self.assertEqual(scored[0].extra["verdict"], "Human")
+        self.assertLess(scored[1].token_count, MIN_SCORE_TOKENS)
+        self.assertIsNone(scored[1].ai)
+        self.assertEqual(scored[2].token_count, MIN_SCORE_TOKENS - 1)
+        self.assertIsNone(scored[2].ai)
+        names = [span.name for span in memory.get_finished_spans() if span.name != "forward"]
+        self.assertEqual(names, ["predict"])
+        predict = next(span for span in memory.get_finished_spans() if span.name == "predict")
+        self.assertEqual(predict.attributes["passage_count"], 2)
+        self.assertEqual(predict.attributes["token_count"], 90 + MIN_SCORE_TOKENS - 1)
+        rendered = json.dumps([dict(span.attributes) for span in memory.get_finished_spans()], default=str)
+        self.assertNotIn("council", rendered)
+        self.assertNotIn("text_scored", rendered)
 
     def test_span_attributes_drop_passage_and_token(self):
         from opentelemetry.sdk.trace import TracerProvider

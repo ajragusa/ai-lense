@@ -36,7 +36,7 @@ The token goes out only as an `Authorization: Bearer` header. The page does not 
 
 ## Hosted scorer
 
-`scorer/` is a separate program. The extension does not import it. A GGUF is scored with the Fast-DetectGPT one-pass curvature: the same forward pass samples and scores. It does not call a chat-completions URL. `SCORER_FORWARD=mesmer` loads Mesmer 4B instead, and uses that model's document head.
+`scorer/` is a separate program. The extension does not import it. A GGUF is scored with the Fast-DetectGPT one-pass curvature: the same forward pass samples and scores. It does not call a chat-completions URL. `SCORER_FORWARD=mesmer` loads Mesmer 4B instead, and uses that model's document head. `SCORER_FORWARD=smaug` loads Smaug-AI-Text-Detector-E4B and uses that model's sentence labels.
 
 ```bash
 pip install -r scorer/requirements.txt
@@ -60,7 +60,18 @@ SCORER_FORWARD=mesmer MODEL_PATH=/path/to/mesmer MESMER_DETECTOR=/path/to/mesmer
 
 Passages long enough to score go through one batched forward. Shorter passages are left out of that forward. `ai` is `1 - p(human)`. `raw` is `p(ai)`. The weights are CC BY-NC-SA 4.0: non-commercial use, with attribution and share-alike. This repo does not ship them.
 
-The passage text and the bearer token are not written to logs, spans, or metrics. `OTEL_SERVICE_NAME` is `ai-lens-scorer`. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to the collector base URL, such as `http://127.0.0.1:4318`. `OTEL_EXPORTER_OTLP_HEADERS` is the collector header list, for example `Authorization=Bearer%20<token>`. The process still starts and scores when the endpoint is unset. Each `POST /score` is a server span. It continues an incoming `traceparent`. Child spans are `read`, `gate` (time waiting behind another request), and `forward`. A GGUF forward splits into `tokenize`, `eval`, and `curvature`. A pool adds `worker.wait` for a free model copy. Mesmer adds `tokenize` and `predict`. Startup exports `model.load`.
+**Smaug-AI-Text-Detector-E4B** labels every sentence human, AI-assisted, or AI-generated, then labels the whole passage. Set `SCORER_FORWARD=smaug`. `MODEL_PATH` is `abacusai/Smaug-AI-Text-Detector-E4B` or a local folder of that repo; the repo id is the default when `MODEL_PATH` is unset. Point **Custom Scorer** at this server. Startup runs the Python files in that Hugging Face repo (`trust_remote_code`). The weights are Apache 2.0. This repo does not ship them.
+
+A passage under 50 words is `{"reason": "not enough to score"}` and is not given to the model. The model reads the first 12,000 tokens of a longer passage. A scored passage returns `ai`, `raw`, `verdict` (`Human`, `Mixed`, or `AI`), and `share` (`human`, `ai_assisted`, `ai_generated`). `raw` is the generated share. `ai` is that share plus 0.6 times the assisted share, so a passage that is only assisted is `0.6` and the extension shows AI Assisted. A passage that is only generated is `1`. A passage that is only human is `0`. `segments` are the sentence ranges, with `label`, `start`, `end`, and `confidence`. Those offsets count characters in the model's cleaned text: line breaks and repeated spaces become one space, and curly quotes and long dashes become plain ones. They are not positions in the raw passage. The passage text is not copied into the reply. When the model stopped at 12,000 tokens the reply also has `"truncated": true`.
+
+One copy scores the passages in a request, one passage at a time. Each passage's windows are batched inside the model. `SMAUG_BATCH` is that window batch; the default is 8. `SCORER_WORKERS` does not apply. If the GPU has less than 18 GiB free, the model stays on the CPU. `SMAUG_DEVICE` overrides cpu or cuda.
+
+```bash
+pip install -r scorer/requirements-smaug.txt
+SCORER_FORWARD=smaug SCORER_TOKEN=replace-me python -m scorer.server
+```
+
+The passage text and the bearer token are not written to logs, spans, or metrics. `OTEL_SERVICE_NAME` is `ai-lens-scorer`. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to the collector base URL, such as `http://127.0.0.1:4318`. `OTEL_EXPORTER_OTLP_HEADERS` is the collector header list, for example `Authorization=Bearer%20<token>`. The process still starts and scores when the endpoint is unset. Each `POST /score` is a server span. It continues an incoming `traceparent`. Child spans are `read`, `gate` (time waiting behind another request), and `forward`. A GGUF forward splits into `tokenize`, `eval`, and `curvature`. A pool adds `worker.wait` for a free model copy. Mesmer adds `tokenize` and `predict`. Smaug adds `predict`. Startup exports `model.load`.
 
 The extension exports the other half of that trace when **Trace collector** is set in the popup. Use the same base URL. A page scan then has `extract`, `select`, `group`, `score`, and `paint` spans, and the service worker adds `score-passages` and `http.post`. The worker sends `traceparent` on the score request, so the scorer spans hang off the same trace. **Collector headers** use the same `key=value` form and go only to the collector. Leave the field empty and the extension exports nothing.
 
