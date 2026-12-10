@@ -85,12 +85,15 @@ test("a saved endpoint from the previous build loads into Your LLM", () => {
   assert.equal(settings.scorerEndpoint, "");
 });
 
-test("automatic scanning is on unless it is turned off or the URL is empty", () => {
+test("automatic scanning is on unless it is turned off, the extension is off, or the URL is empty", () => {
   assert.equal(readSettings({}).autoScan, true);
+  assert.equal(readSettings({}).enabled, true);
   assert.equal(readSettings({ autoScan: false }).autoScan, false);
+  assert.equal(readSettings({ enabled: false }).enabled, false);
   assert.equal(autoEnabled({ endpoint: "http://127.0.0.1:9/score" }), true);
   assert.equal(autoEnabled({ mode: "llm", llmEndpoint: "http://127.0.0.1:9/score" }), true);
   assert.equal(autoEnabled({ autoScan: false, mode: "llm", llmEndpoint: "http://127.0.0.1:9/score" }), false);
+  assert.equal(autoEnabled({ enabled: false, mode: "llm", llmEndpoint: "http://127.0.0.1:9/score" }), false);
   assert.equal(autoEnabled({}), false);
   assert.equal(autoEnabled({ mode: "scorer", scorerEndpoint: "" }), false);
   assert.equal(autoEnabled({ mode: "scorer", scorerEndpoint: "http://127.0.0.1:9/score" }), true);
@@ -158,13 +161,21 @@ test("the worker tells open pages when automatic scanning changes", async () => 
     const pending = onMessage({ type: "auto-scan-state" }, {}, resolve);
     assert.equal(pending, true);
   });
-  assert.deepEqual(state, { enabled: true });
+  assert.deepEqual(state, { enabled: true, extension: true });
   stored.autoScan = false;
   onChanged({ autoScan: { newValue: false } }, "local");
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(sent, [
-    { id: 4, message: { type: "auto-scan", enabled: false } },
-    { id: 9, message: { type: "auto-scan", enabled: false } },
+    { id: 4, message: { type: "auto-scan", enabled: false, extension: true } },
+    { id: 9, message: { type: "auto-scan", enabled: false, extension: true } },
+  ]);
+  sent.length = 0;
+  stored.enabled = false;
+  onChanged({ enabled: { newValue: false } }, "local");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(sent, [
+    { id: 4, message: { type: "auto-scan", enabled: false, extension: false } },
+    { id: 9, message: { type: "auto-scan", enabled: false, extension: false } },
   ]);
   sent.length = 0;
   onChanged({ unrelated: { newValue: 1 } }, "local");
@@ -199,60 +210,64 @@ function listen(handler) {
   });
 }
 
-test("popup click shows the mock score and then unavailable", async () => {
-  let mode = "ok";
-  const server = await listen((req, res) => {
-    if (mode === "ok") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end('{"ai":0.91}');
-      return;
-    }
-    res.writeHead(500);
-    res.end("");
-  });
-  const port = server.address().port;
-  const endpoint = "http://127.0.0.1:" + port + "/score";
-  const stored = {};
-  const chromeApi = {
-    storage: {
-      local: {
-        get(_keys, callback) { callback({ ...stored }); },
-        set(values, callback) { Object.assign(stored, values); callback(); },
-      },
-    },
-    runtime: {
-      sendMessage(message, callback) {
-        handleScoreText(message.text, chromeApi, fetch).then((payload) => callback(payload.result));
-      },
+test("the popup explains itself and has no passage box", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "src", "popup.html"), "utf8");
+  assert.equal(html.includes('id="passage"'), false);
+  assert.equal(html.includes("score-passage"), false);
+  const dom = popupDom();
+  const document = dom.window.document;
+  bindPopup(document, memoryChrome({}));
+  const about = document.getElementById("about");
+  assert.equal(about.hidden, true);
+  assert.match(about.textContent, /75% Human/);
+  assert.match(about.textContent, /Scan pages automatically/);
+  assert.match(about.textContent, /Authorization: Bearer/);
+  assert.match(about.textContent, /Custom Scorer/);
+  document.getElementById("about-open").click();
+  assert.equal(document.getElementById("panel").hidden, true);
+  assert.equal(about.hidden, false);
+  assert.equal(document.getElementById("about-open").hidden, true);
+  document.getElementById("about-back").click();
+  assert.equal(document.getElementById("panel").hidden, false);
+  assert.equal(about.hidden, true);
+});
+
+test("turning AI Lens off stores the switch and does not scan", async () => {
+  const stored = { mode: "llm", llmEndpoint: "http://127.0.0.1:9/score" };
+  const chromeApi = memoryChrome(stored);
+  const sent = [];
+  chromeApi.tabs = {
+    query(_query, callback) { callback([{ id: 4, url: "https://example.com/" }]); },
+    sendMessage(tabId, message) {
+      sent.push({ tabId, message });
+      return Promise.resolve({ passages: 1, percent: 20 });
     },
   };
-
-  const dom = new JSDOM(`<!doctype html><body>
-    <input id="endpoint">
-    <input id="token">
-    <textarea id="passage"></textarea>
-    <button id="score-passage" type="button">Score passage</button>
-    <p id="result"></p>
-  </body>`);
+  chromeApi.scripting = {
+    executeScript(details) {
+      if (details.func) return Promise.resolve([{ result: true }]);
+      return Promise.resolve([]);
+    },
+    insertCSS() { return Promise.resolve(); },
+  };
+  const dom = popupDom();
   const document = dom.window.document;
   bindPopup(document, chromeApi);
-  document.getElementById("endpoint").value = endpoint;
-  document.getElementById("token").value = "secret-token";
-  document.getElementById("passage").value = PASSAGE;
-
-  document.getElementById("score-passage").click();
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.equal(document.getElementById("result").textContent, "91% AI");
-  assert.equal(stored.llmToken, "secret-token");
-  assert.equal(JSON.stringify(document.body.innerHTML).includes("secret-token"), false);
-
-  mode = "fail";
-  document.getElementById("score-passage").click();
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.equal(document.getElementById("result").textContent, "unavailable");
-  assert.equal(document.getElementById("result").textContent.includes("0"), false);
-
-  server.close();
+  const enabled = document.getElementById("enabled");
+  assert.equal(enabled.checked, true);
+  assert.equal(document.getElementById("score-page").disabled, false);
+  assert.equal(document.getElementById("off-note").hidden, true);
+  enabled.checked = false;
+  enabled.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  assert.equal(stored.enabled, false);
+  assert.equal(document.getElementById("switch-label").textContent, "Off");
+  assert.equal(document.body.classList.contains("is-off"), true);
+  assert.equal(document.getElementById("off-note").hidden, false);
+  assert.equal(document.getElementById("score-page").disabled, true);
+  document.getElementById("score-page").click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent.length, 0);
+  assert.equal(stored.llmEndpoint, "http://127.0.0.1:9/score");
 });
 
 function popupDom() {
@@ -309,89 +324,6 @@ test("switching modes keeps both URLs", () => {
   assert.equal(stored.llmModel, "local-model");
   assert.equal(stored.scorerEndpoint, "http://scorer.example/score");
   assert.equal(stored.scorerToken, "scorer-token");
-});
-
-test("popup scores both modes and keeps the chat URL", async () => {
-  let chatStatus = 200;
-  const chat = await listen((req, res) => {
-    let raw = "";
-    req.on("data", (chunk) => { raw += chunk; });
-    req.on("end", () => {
-      const body = JSON.parse(raw || "{}");
-      const chatBody = Array.isArray(body.messages)
-        && body.messages[1].content === PASSAGE
-        && !Object.hasOwn(body, "text");
-      if (chatStatus !== 200 || !chatBody) {
-        res.writeHead(500);
-        res.end("");
-        return;
-      }
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end('{"ai":0.91}');
-    });
-  });
-  const scorer = await listen((req, res) => {
-    let raw = "";
-    req.on("data", (chunk) => { raw += chunk; });
-    req.on("end", () => {
-      const body = JSON.parse(raw || "{}");
-      const textBody = body.text === PASSAGE && !Object.hasOwn(body, "messages");
-      if (req.headers.authorization !== "Bearer secret-token" || !textBody) {
-        res.writeHead(500);
-        res.end("");
-        return;
-      }
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end('{"ai":0.91}');
-    });
-  });
-  const stored = {};
-  const chromeApi = memoryChrome(stored);
-  let inflight = Promise.resolve();
-  chromeApi.runtime = {
-    sendMessage(message, callback) {
-      inflight = handleScoreText(message.text, chromeApi, fetch).then((payload) => {
-        callback(payload.result);
-        return payload.result;
-      });
-    },
-  };
-  const dom = popupDom();
-  const document = dom.window.document;
-  bindPopup(document, chromeApi);
-  document.getElementById("endpoint").value = "http://127.0.0.1:" + chat.address().port + "/v1/chat/completions";
-  document.getElementById("model").value = "local-model";
-  document.getElementById("token").value = "secret-token";
-  document.getElementById("passage").value = PASSAGE;
-  const result = document.getElementById("result");
-
-  document.getElementById("score-passage").click();
-  await inflight;
-  assert.equal(result.textContent, "91% AI");
-
-  chooseMode(document, dom.window, "scorer");
-  document.getElementById("endpoint").value = "http://127.0.0.1:" + scorer.address().port + "/score";
-  document.getElementById("token").value = "secret-token";
-  document.getElementById("score-passage").click();
-  await inflight;
-  assert.equal(result.textContent, "91% AI");
-
-  chooseMode(document, dom.window, "llm");
-  assert.equal(
-    document.getElementById("endpoint").value,
-    "http://127.0.0.1:" + chat.address().port + "/v1/chat/completions"
-  );
-  assert.equal(document.getElementById("model").value, "local-model");
-  assert.equal(JSON.stringify(document.body.innerHTML).includes("secret-token"), false);
-
-  chatStatus = 500;
-  document.getElementById("score-passage").click();
-  await inflight;
-  assert.equal(result.textContent, "unavailable");
-  assert.equal(result.textContent.includes("0"), false);
-
-  chat.close();
-  scorer.close();
 });
 
 async function workerP95(stored) {
@@ -584,6 +516,39 @@ test("content script registers one scan listener", async () => {
   assert.equal(failedReply.passages, 1);
   assert.equal(painted[1].results[0].kind, "unavailable");
   assert.equal(Object.hasOwn(painted[1].results[0], "ai"), false);
+});
+
+test("a scan is ignored while AI Lens is off", () => {
+  const listeners = [];
+  const messages = [];
+  const code = fs.readFileSync(path.join(__dirname, "..", "src", "content.js"), "utf8");
+  const context = {
+    chrome: {
+      runtime: {
+        onMessage: { addListener(fn) { listeners.push(fn); } },
+        sendMessage(message) {
+          messages.push(message);
+          return Promise.resolve();
+        },
+      },
+    },
+    document: {
+      visibilityState: "visible",
+      removeEventListener() {},
+    },
+    AILens: {
+      collect() { return [{ id: "block-0", text: "Hello from the article body.", node: {} }]; },
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(code, context);
+  listeners[0]({ type: "auto-scan", enabled: false, extension: false }, {}, () => {});
+  let replied = null;
+  const keep = listeners[0]({ type: "scan" }, {}, (response) => { replied = response; });
+  assert.equal(keep, undefined);
+  assert.equal(replied.reason, "AI Lens is off");
+  assert.equal(replied.passages, 0);
+  assert.equal(messages.some((message) => message.type === "score-passages"), false);
 });
 
 test("a handler rejection still answers the page", async () => {

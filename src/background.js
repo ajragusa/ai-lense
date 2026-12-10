@@ -54,6 +54,7 @@ if (typeof importScripts === "function") {
     "scorerEndpoint",
     "scorerToken",
     "autoScan",
+    "enabled",
   ];
 
   function readStored(chromeApi) {
@@ -71,16 +72,24 @@ if (typeof importScripts === "function") {
 
   function autoScanState(chromeApi) {
     return readStored(chromeApi).then((stored) => {
-      return { enabled: settingsApi().autoEnabled(stored) };
+      const settings = settingsApi().readSettings(stored);
+      return {
+        enabled: settingsApi().autoEnabled(stored),
+        extension: settings.enabled !== false,
+      };
     });
   }
 
-  function broadcastAuto(chromeApi, enabled) {
+  function broadcastAuto(chromeApi, state) {
     if (!chromeApi.tabs || !chromeApi.tabs.query) return;
     chromeApi.tabs.query({ url: ["http://*/*", "https://*/*"] }, (tabs) => {
       (tabs || []).forEach((tab) => {
         if (!tab || tab.id === undefined) return;
-        chromeApi.tabs.sendMessage(tab.id, { type: "auto-scan", enabled: enabled }, () => {
+        chromeApi.tabs.sendMessage(tab.id, {
+          type: "auto-scan",
+          enabled: state.enabled,
+          extension: state.extension !== false,
+        }, () => {
           if (chromeApi.runtime && chromeApi.runtime.lastError) return;
         });
       });
@@ -150,7 +159,7 @@ if (typeof importScripts === "function") {
         if (area !== "local") return;
         const relevant = Object.keys(changes).some((key) => STORED_KEYS.includes(key));
         if (!relevant) return;
-        autoScanState(chromeApi).then((state) => broadcastAuto(chromeApi, state.enabled));
+        autoScanState(chromeApi).then((state) => broadcastAuto(chromeApi, state));
       });
     }
   }

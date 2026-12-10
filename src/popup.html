@@ -4,56 +4,329 @@
   <meta charset="utf-8">
   <title>AI Lens</title>
   <style>
-    body { font: 14px/1.4 system-ui, sans-serif; width: 320px; margin: 12px; color: #1a1a1a; }
-    label { display: block; margin: 8px 0 4px; }
-    input, textarea { width: 100%; box-sizing: border-box; }
-    button { margin-top: 8px; }
-    .check { display: flex; gap: 6px; align-items: center; margin-top: 12px; }
-    .check input { width: auto; }
-    #result { margin-top: 12px; font-weight: 600; }
+    :root {
+      color-scheme: light;
+      --ink: #1c1915;
+      --muted: #5e574c;
+      --line: #e4dccf;
+      --paper: #f4f0e7;
+      --card: #fffdf9;
+      --teal: #0f6e6e;
+      --teal-soft: #e5f3f1;
+      --gold: #c8962e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      width: 360px;
+      margin: 0;
+      font: 13px/1.45 "Segoe UI", system-ui, sans-serif;
+      color: var(--ink);
+      background:
+        radial-gradient(120px 80px at 100% 0%, rgba(200, 150, 46, 0.16), transparent 70%),
+        radial-gradient(140px 90px at 0% 0%, rgba(15, 110, 110, 0.12), transparent 72%),
+        var(--paper);
+      background-repeat: no-repeat;
+    }
+    button, input { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    .mast {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 14px 12px;
+    }
+    .brand { display: flex; gap: 10px; align-items: center; min-width: 0; }
+    .lens {
+      width: 36px;
+      height: 36px;
+      flex: none;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background:
+        radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.95) 0 2px, transparent 3px),
+        conic-gradient(from 200deg, #0c4f4e, #7ed0c8, #e4c36a, #0c4f4e);
+      box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.28), 0 1px 2px rgba(28, 25, 21, 0.16);
+    }
+    .lens i {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 38% 34%, #d8fff8, #123e3c 68%);
+      box-shadow: 0 0 0 2px #f7f3ea;
+    }
+    .brand-copy { min-width: 0; }
+    h1 { margin: 0; font-size: 16px; letter-spacing: -0.02em; line-height: 1.1; }
+    #tagline { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+    .mast-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+    .text-btn {
+      border: 0;
+      background: transparent;
+      color: var(--teal);
+      font-weight: 650;
+      padding: 4px 2px;
+    }
+    .text-btn:hover { color: #0a5555; }
+    .switch {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 650;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .switch input {
+      position: absolute;
+      opacity: 0;
+      width: 1px;
+      height: 1px;
+    }
+    .track {
+      width: 36px;
+      height: 22px;
+      border-radius: 999px;
+      background: #d9d1c4;
+      position: relative;
+      transition: background 0.15s ease;
+    }
+    .track::after {
+      content: "";
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #fff;
+      box-shadow: 0 1px 2px rgba(28, 25, 21, 0.2);
+      transition: transform 0.15s ease;
+    }
+    .switch input:checked + .track { background: var(--teal); }
+    .switch input:checked + .track::after { transform: translateX(14px); }
+    .switch input:focus-visible + .track { outline: 2px solid var(--teal); outline-offset: 2px; }
+    main, #about { padding: 2px 14px 16px; }
+    fieldset { border: 0; margin: 0; padding: 0; }
+    legend {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+    }
+    .mode-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 4px;
+      background: #e8e1d4;
+      border-radius: 12px;
+    }
+    .mode-row label { position: relative; margin: 0; }
+    .mode-row input { position: absolute; inset: 0; opacity: 0; margin: 0; }
+    .mode-row span {
+      display: block;
+      text-align: center;
+      padding: 7px 8px;
+      border-radius: 9px;
+      font-weight: 650;
+      color: var(--muted);
+    }
+    .mode-row input:checked + span {
+      background: var(--card);
+      color: var(--ink);
+      box-shadow: 0 1px 2px rgba(28, 25, 21, 0.08);
+    }
+    .mode-row input:focus-visible + span { outline: 2px solid var(--teal); outline-offset: 2px; }
+    #mode-help { margin: 8px 2px 0; color: var(--muted); font-size: 12px; }
+    .field {
+      display: block;
+      margin: 12px 0 4px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: #7a7268;
+    }
+    input[type="url"], input[type="text"], input[type="password"] {
+      width: 100%;
+      border: 1px solid var(--line);
+      background: var(--card);
+      border-radius: 10px;
+      padding: 8px 10px;
+    }
+    input[type="url"]:focus, input[type="text"]:focus, input[type="password"]:focus {
+      outline: 2px solid #b7e0dc;
+      border-color: var(--teal);
+    }
+    .pref {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-top: 14px;
+      padding: 10px 12px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      cursor: pointer;
+    }
+    .pref-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .pref-title { font-weight: 650; }
+    .pref-hint { color: var(--muted); font-size: 12px; }
+    #off-note {
+      margin: 10px 0 0;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: #fff6e4;
+      border: 1px solid #f0ddb0;
+      color: #7a5b00;
+      font-size: 12px;
+    }
+    .primary {
+      width: 100%;
+      margin-top: 12px;
+      border: 0;
+      border-radius: 11px;
+      padding: 10px 12px;
+      background: var(--ink);
+      color: #f6f1e7;
+      font-weight: 700;
+    }
+    .primary:hover:not(:disabled) { background: #34302a; }
+    .primary:disabled { background: #ddd6ca; color: #8d867b; cursor: default; }
+    #result {
+      margin: 10px 0 0;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      font-weight: 700;
+    }
+    #result:empty { display: none; }
     #result.waiting::before {
       content: "";
       display: inline-block;
       width: 12px;
       height: 12px;
       margin-right: 6px;
-      border: 2px solid #d0d0d0;
-      border-top-color: #1a1a1a;
+      border: 2px solid #e4dccf;
+      border-top-color: var(--teal);
       border-radius: 50%;
       vertical-align: -1px;
       animation: ai-lens-spin 0.8s linear infinite;
     }
     @keyframes ai-lens-spin { to { transform: rotate(360deg); } }
-    fieldset { border: 0; margin: 0; padding: 0; }
-    .mode { display: flex; gap: 12px; }
-    .mode label { display: inline-flex; gap: 4px; margin: 0; align-items: center; }
-    #mode-help { margin: 8px 0; }
+    body.is-off .lens { filter: grayscale(1); opacity: 0.55; }
+    .about-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+    #about h2 { margin: 0; font-size: 15px; letter-spacing: -0.02em; }
+    #about h3 {
+      margin: 14px 0 6px;
+      font-size: 11px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: #7a7268;
+    }
+    #about p { margin: 0; color: var(--ink); }
+    .bands { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+    .bands li {
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+      padding: 8px 10px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+    }
+    .swatch {
+      width: 10px;
+      height: 10px;
+      margin-top: 4px;
+      border-radius: 50%;
+      flex: none;
+    }
+    .swatch.green { background: #3d8f55; }
+    .swatch.yellow { background: #d4a017; }
+    .swatch.red { background: #b94a42; }
+    .bands b { display: block; }
+    .bands span { color: var(--muted); }
+    #about p + p { margin-top: 8px; }
   </style>
 </head>
 <body>
-  <fieldset>
-    <legend>Mode</legend>
-    <div class="mode">
-      <label><input type="radio" name="mode" value="llm" checked> Your LLM</label>
-      <label><input type="radio" name="mode" value="scorer"> Custom Scorer</label>
+  <header class="mast">
+    <div class="brand">
+      <span class="lens" aria-hidden="true"><i></i></span>
+      <div class="brand-copy">
+        <h1>AI Lens</h1>
+        <p id="tagline">Scores this page</p>
+      </div>
     </div>
-  </fieldset>
-  <p id="mode-help"></p>
-  <label for="endpoint">URL</label>
-  <input id="endpoint" type="url" placeholder="http://127.0.0.1:8080/v1/chat/completions">
-  <div id="model-row">
-    <label for="model">Model</label>
-    <input id="model" type="text" placeholder="optional, if the server requires one">
-  </div>
-  <label for="token">Bearer token</label>
-  <input id="token" type="password" autocomplete="off">
-  <label for="passage">Passage</label>
-  <textarea id="passage" rows="4"></textarea>
-  <label class="check" for="auto-scan"><input id="auto-scan" type="checkbox" checked> Scan pages automatically</label>
-  <button id="score-passage" type="button">Score passage</button>
-  <button id="score-page" type="button">Score this page</button>
-  <p id="result"></p>
+    <div class="mast-actions">
+      <button id="about-open" class="text-btn" type="button">Help</button>
+      <label class="switch">
+        <input id="enabled" type="checkbox" checked aria-label="Turn AI Lens on or off">
+        <span class="track" aria-hidden="true"></span>
+        <span id="switch-label">On</span>
+      </label>
+    </div>
+  </header>
+  <main id="panel">
+    <fieldset class="modes">
+      <legend>Mode</legend>
+      <div class="mode-row">
+        <label><input type="radio" name="mode" value="llm" checked><span>Your LLM</span></label>
+        <label><input type="radio" name="mode" value="scorer"><span>Custom Scorer</span></label>
+      </div>
+    </fieldset>
+    <p id="mode-help">A page goes out as one chat prompt. The reply is {"scores":[...]}, one number per passage. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL.</p>
+    <label class="field" for="endpoint">URL</label>
+    <input id="endpoint" type="url" placeholder="http://127.0.0.1:8080/v1/chat/completions" autocomplete="off">
+    <div id="model-row">
+      <label class="field" for="model">Model</label>
+      <input id="model" type="text" placeholder="Only if the server requires a name" autocomplete="off">
+    </div>
+    <label class="field" for="token">Bearer token</label>
+    <input id="token" type="password" autocomplete="off" placeholder="Optional">
+    <label class="pref" for="auto-scan">
+      <span class="pref-copy">
+        <span id="auto-scan-label" class="pref-title">Scan pages automatically</span>
+        <span class="pref-hint">Leave this off to score a tab only when you ask.</span>
+      </span>
+      <span class="switch">
+        <input id="auto-scan" type="checkbox" checked aria-labelledby="auto-scan-label">
+        <span class="track" aria-hidden="true"></span>
+      </span>
+    </label>
+    <p id="off-note" hidden>AI Lens is off. Pages stay unmarked until you turn it on.</p>
+    <button id="score-page" class="primary" type="button">Score this page</button>
+    <p id="result"></p>
+  </main>
+  <section id="about" hidden>
+    <div class="about-bar">
+      <button id="about-back" class="text-btn" type="button">Back</button>
+      <h2>About</h2>
+    </div>
+    <p>AI Lens scores the passages on the page you have open. You point it at a model you run. The number runs from human to machine-written. A failed call stays unmarked. It is never shown as a human score of 0.</p>
+    <h3>Reading a mark</h3>
+    <ul class="bands">
+      <li><i class="swatch green"></i><div><b>75% Human</b><span>50% and under. The chip shows the human share, so 25% AI reads 75% Human.</span></div></li>
+      <li><i class="swatch yellow"></i><div><b>AI Assisted</b><span>Above 50% and under 70%.</span></div></li>
+      <li><i class="swatch red"></i><div><b>70% AI</b><span>70% and above. The chip shows that share.</span></div></li>
+    </ul>
+    <p>The corner badge uses the same words for the length-weighted average. A passage with no score stays out of that average and stays unmarked.</p>
+    <h3>Controls</h3>
+    <p>The On switch turns AI Lens off. Marks clear, and pages are not scored. The URL and token stay saved.</p>
+    <p>Scan pages automatically scores a visible page, including passages that show up later. A hidden tab waits until you open it. The same passage text is not sent twice.</p>
+    <p>Score this page scores the current tab once and prints the average here. It still runs when automatic scanning is off. It does nothing while AI Lens is off.</p>
+    <h3>Your LLM</h3>
+    <p>Set a chat-completions URL. Fill in Model only when the server requires a name. A page goes out as one chat prompt. The reply is {"scores":[...]}, one number per passage, in the same order. Use this with llama.cpp, Ollama, or any OpenAI-compatible URL.</p>
+    <h3>Custom Scorer</h3>
+    <p>Set the URL of a program you run. There is no model field. Each passage is sent as {"text": "..."} and the program returns the number. Use this when the score comes from token probabilities or a classifier, which a chat call does not return.</p>
+    <h3>Token</h3>
+    <p>The token goes out only as an Authorization: Bearer header. The page does not receive it. Each mode keeps its own URL, model, and token.</p>
+  </section>
   <script src="score.js"></script>
+  <script src="marks.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
