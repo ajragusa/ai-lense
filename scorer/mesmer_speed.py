@@ -14,8 +14,8 @@ PAGE_PROJECTIONS = (
     + 24 * (8192 + 4096 + 32 + 32 + 4096) / 9216
     + 8 * (8192 + 1024 + 1024 + 4096) / 9216
 )
-# Probe is the same K as the model and wide enough that the kernel time decides.
-PROBE_M, PROBE_K, PROBE_N = 256, 2560, 2048
+# A 256-row probe can pick bf16 on a CPU where that kernel is only cheap for a
+# small multiply. The Scotty page's projection is the shape that decides.
 _FP32_FASTER = None
 
 # Long enough that the startup forward packs the same GEMMs a paragraph uses.
@@ -123,14 +123,16 @@ def prefer_fp32(bf16_seconds, fp32_seconds):
 
 
 def measure_linear_pair():
-    """Seconds for one bf16 linear and the same product in fp32, rounded back to bf16."""
+    """Seconds for one page-sized bf16 linear and the same product in fp32.
+
+    fp32 casts the stored bf16 weight on every call, matching the runtime path.
+    """
     import torch
     import torch.nn.functional as F
 
     generator = torch.Generator().manual_seed(0)
-    activations = torch.randn(PROBE_M, PROBE_K, dtype=torch.bfloat16, generator=generator)
-    weight = torch.randn(PROBE_N, PROBE_K, dtype=torch.bfloat16, generator=generator)
-    weight_fp32 = weight.float()
+    activations = torch.randn(PAGE_M, PAGE_K, dtype=torch.bfloat16, generator=generator)
+    weight = torch.randn(PAGE_N, PAGE_K, dtype=torch.bfloat16, generator=generator)
 
     def best(fn):
         fn()
@@ -148,7 +150,7 @@ def measure_linear_pair():
 
     def fp32():
         with torch.autocast(device_type="cpu", enabled=False):
-            return F.linear(activations.float(), weight_fp32).to(torch.bfloat16)
+            return F.linear(activations.float(), weight.float()).to(torch.bfloat16)
 
     return best(bf16), best(fp32)
 
@@ -159,7 +161,9 @@ def fp32_linear_is_faster():
         bf16_seconds, fp32_seconds = measure_linear_pair()
         _FP32_FASTER = prefer_fp32(bf16_seconds, fp32_seconds)
         logger.info(
-            "Mesmer linear probe bf16 %.1f ms fp32 %.1f ms compute %s",
+            "Mesmer linear probe m=%s n=%s bf16 %.1f ms fp32 %.1f ms compute %s",
+            PAGE_M,
+            PAGE_N,
             bf16_seconds * 1000,
             fp32_seconds * 1000,
             "fp32" if _FP32_FASTER else "bf16",

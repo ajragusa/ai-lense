@@ -696,7 +696,7 @@ class MesmerSpeedTests(unittest.TestCase):
         self.assertFalse(getattr(detector.backbone.proj, "_fp32_linear", False))
 
     def test_page_linears_finish_within_a_minute_without_fast_bf16(self):
-        """The Scotty post is 4 groups. On AVX2, bf16 linears of that page exceed a minute."""
+        """The Scotty post is 4 groups. On AVX2 the chosen page linears stay under 30 seconds."""
         try:
             import torch
         except ImportError:
@@ -800,7 +800,7 @@ print("drift_rel", round(drift_rel, 6))
         chosen = values["chosen"] == "1"
         self.assertEqual(chosen, prefer_fp32(float(values["bf16_probe"]), float(values["fp32_probe"])))
         budget = float(values["budget"])
-        self.assertLess(budget, 60.0, completed.stdout)
+        self.assertLess(budget, 30.0, completed.stdout)
         if chosen:
             self.assertLess(float(values["drift_max"]), 0.25, completed.stdout)
             self.assertLess(float(values["drift_rel"]), 0.001, completed.stdout)
