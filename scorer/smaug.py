@@ -534,6 +534,120 @@ def _tail_attention_masks(encoder, tokens, padding):
     return masks
 
 
+def _encoder_hiddens(encoder, prepared):
+    """Run every length through one layer before the next.
+
+    A separate forward per length casts each uncached weight again. Stepping
+    the lengths together keeps that cast in the two shape slots for the whole
+    request. The layer modules are the model's own, including the KV-shared
+    tail cut.
+    """
+    import torch
+    from transformers.cache_utils import KVSharingDict
+
+    if not hasattr(encoder, "layers") or not hasattr(encoder, "first_kv_shared_layer_idx"):
+        return None
+    states = []
+    for tokens, masks, tail in prepared:
+        if not isinstance(masks, dict):
+            return None
+        inputs_embeds = encoder.embed_tokens(tokens)
+        per_layer_inputs = None
+        if getattr(encoder, "hidden_size_per_layer_input", None):
+            per_layer_inputs = encoder.get_per_layer_inputs(tokens, inputs_embeds)
+            per_layer_inputs = encoder.project_per_layer_inputs(inputs_embeds, per_layer_inputs)
+        position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device).unsqueeze(0)
+        position_embeddings = {
+            layer_type: encoder.rotary_emb(inputs_embeds, position_ids, layer_type)
+            for layer_type in encoder.unique_layer_types
+        }
+        states.append(
+            {
+                "hidden": inputs_embeds,
+                "per_layer_inputs": per_layer_inputs,
+                "position_ids": position_ids,
+                "position_embeddings": position_embeddings,
+                "masks": masks,
+                "tail": int(tail),
+                "shared": KVSharingDict(None),
+            }
+        )
+    if not states:
+        return []
+    for index, layer in enumerate(encoder.layers[: encoder.config.num_hidden_layers]):
+        layer_type = encoder.config.layer_types[index]
+        for state in states:
+            if index == encoder.first_kv_shared_layer_idx:
+                hidden, per_layer_inputs, position_embeddings, masks = encoder._maybe_slice_kv_shared_inputs(
+                    state["hidden"],
+                    state["per_layer_inputs"],
+                    state["position_embeddings"],
+                    state["masks"],
+                    state["tail"],
+                    cache=None,
+                )
+                state["hidden"] = hidden
+                state["per_layer_inputs"] = per_layer_inputs
+                state["position_embeddings"] = position_embeddings
+                state["masks"] = masks
+            per_layer_input = None
+            if state["per_layer_inputs"] is not None:
+                per_layer_input = state["per_layer_inputs"][:, :, index, :]
+            state["hidden"] = layer(
+                state["hidden"],
+                per_layer_input,
+                shared_kv_states=state["shared"],
+                position_embeddings=state["position_embeddings"][layer_type],
+                attention_mask=state["masks"][layer_type],
+                position_ids=state["position_ids"],
+                cache=None,
+            )
+    return [encoder.norm(state["hidden"]) for state in states]
+
+
+def _forward_length_groups(model, sequence_groups, device, phi):
+    """Score every equal-length window batch, sharing one layer walk."""
+    import torch
+
+    encoder = getattr(model, "encoder", None)
+    token_head = getattr(model, "token_head", None)
+    window_head = getattr(model, "window_head", None)
+    threads = getattr(model, "smaug_threads", None)
+    if threads:
+        torch.set_num_threads(int(threads))
+    prepared = []
+    tails = []
+    for sequences in sequence_groups:
+        tokens = torch.tensor(sequences, dtype=torch.long, device=device)
+        masks = _tail_attention_masks(encoder, tokens, torch.ones_like(tokens))
+        tail = max(1, (tokens.shape[1] - 1) // 2)
+        prepared.append((tokens, masks, tail))
+        tails.append(tail)
+    with torch.inference_mode():
+        hiddens = None
+        if (
+            encoder is not None
+            and isinstance(token_head, torch.nn.Linear)
+            and isinstance(window_head, torch.nn.Linear)
+        ):
+            hiddens = _encoder_hiddens(encoder, prepared)
+        if hiddens is None:
+            return [_forward_windows(model, sequences, device, phi) for sequences in sequence_groups]
+        scored = []
+        for hidden, tail in zip(hiddens, tails):
+            if hidden.shape[1] != tail:
+                hidden = hidden[:, -tail:]
+            hidden = hidden.float()
+            token_logits = token_head(hidden)
+            window_logits = window_head(hidden[:, -1])
+            probs = torch.softmax(token_logits.float(), -1).cpu().numpy()
+            window_probs = torch.softmax(window_logits.float(), -1)
+            prior = window_probs @ phi.to(window_probs.device)
+            prior = (prior / prior.sum(1, keepdim=True)).cpu().numpy()
+            scored.append((probs, prior))
+    return scored
+
+
 def _forward_windows(model, sequences, device, phi):
     """One equal-length batch of doubled windows. The KV-shared layers score only the second copy."""
     import torch
@@ -607,13 +721,16 @@ def _token_probs_many(model, tokenizer, texts, batch_size):
     for job in jobs:
         sequence = job[2] + job[2][1:]
         by_length.setdefault(len(sequence), []).append((job, sequence))
+    chunks = []
     for items in by_length.values():
         for start_item in range(0, len(items), batch_size):
-            chunk = items[start_item : start_item + batch_size]
-            batch = [item[0] for item in chunk]
-            sequences = [item[1] for item in chunk]
-            probs, prior = _forward_windows(model, sequences, device, phi)
-            for row, (index, start, window) in enumerate(batch):
+            chunks.append(items[start_item : start_item + batch_size])
+    if chunks:
+        scored = _forward_length_groups(
+            model, [[item[1] for item in chunk] for chunk in chunks], device, phi
+        )
+        for chunk, (probs, prior) in zip(chunks, scored):
+            for row, (index, start, window) in enumerate(item[0] for item in chunk):
                 # The second copy is the tail. A full forward returns the whole doubled
                 # window; the KV-shared layers may return only that tail.
                 if probs.shape[1] == len(window) - 1:
@@ -722,7 +839,7 @@ def choose_smaug_runtime(samples, mem_available=None):
     """Pick a kernel and the thread count that made it fast.
 
     samples is (kind, threads, seconds). bf16 stays unless another kernel is clearly
-    faster. A tie keeps more threads. fp32 compute keeps the bf16 weights.
+    faster. A tie keeps more threads. fp32 compute keeps a resident fp32 copy of the big linears.
     """
     best = {}
     for kind, threads, seconds in samples:
@@ -831,7 +948,7 @@ def _requested_compute():
 
 
 def apply_smaug_compute(model, kind):
-    """bf16 is the checkpoint. fp32 runs each linear in fp32 and leaves the weights bf16."""
+    """bf16 is the checkpoint. fp32 multiplies in fp32. Big linears keep an fp32 copy."""
     if kind == "fp32":
         _fp32_linears(model)
     elif kind == "int8":
@@ -840,8 +957,117 @@ def apply_smaug_compute(model, kind):
     return model
 
 
+_FP32_HIDDEN = {}
+_FP32_WEIGHTS = {}
+_FP32_BIAS = {}
+_FP32_CACHED = {}
+_FP32_CACHED_BYTES = 0
+# Linears are about 8 GiB stored as bf16, so a full fp32 copy is about 16 GiB.
+# Keep as many as fit, then drop the bf16 pages of the ones we copied. Leave
+# room for the two fp32 slots that let every length in a request share one cast.
+_FP32_CACHE_BUDGET = 9 * 1024**3
+_FP32_CACHE_RESERVE = 1536 * 1024**2
+_FP32_CACHE_MIN = 1024 * 1024
+_FP32_PIN = {}
+_FP32_PIN_SLOTS = 2
+
+
+def _release_bf16_pages(tensor):
+    """Drop resident pages of a weight whose fp32 copy is already cached.
+
+    The multiply reads the copy. Whole pages inside the weight are released so
+    the edge of the allocation, which can share a page with another tensor, stays.
+    """
+    import ctypes
+
+    ptr = tensor.data_ptr()
+    nbytes = tensor.nbytes
+    page = 4096
+    if ptr == 0 or nbytes <= page:
+        return
+    start = (ptr + page - 1) & ~(page - 1)
+    end = (ptr + nbytes) & ~(page - 1)
+    if end <= start:
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.madvise(ctypes.c_void_p(start), ctypes.c_size_t(end - start), ctypes.c_int(4))
+
+
+def _fp32_view(cache, tensor):
+    """Copy into a reused fp32 buffer. A fresh cast every call spends more time allocating than copying."""
+    import torch
+
+    if tensor.dtype == torch.float32:
+        return tensor
+    key = (tensor.shape, tensor.device.type, tensor.device.index)
+    buf = cache.get(key)
+    if buf is None:
+        buf = torch.empty(tensor.shape, dtype=torch.float32, device=tensor.device)
+        cache[key] = buf
+    buf.copy_(tensor)
+    return buf
+
+
+def _cached_fp32_weight(weight):
+    """Keep the fp32 copy of a large weight. Smaller ones reuse one buffer per shape."""
+    global _FP32_CACHED_BYTES
+    import torch
+
+    if weight.dtype == torch.float32:
+        return weight
+    if weight.numel() < _FP32_CACHE_MIN:
+        return _fp32_view(_FP32_WEIGHTS, weight)
+    key = weight.data_ptr()
+    cached = _FP32_CACHED.get(key)
+    if cached is not None:
+        return cached
+    nbytes = weight.numel() * 4
+    if _FP32_CACHED_BYTES + nbytes > _FP32_CACHE_BUDGET:
+        return _pinned_fp32_weight(weight)
+    available = _mem_available()
+    if available is not None and available < nbytes + _FP32_CACHE_RESERVE:
+        return _pinned_fp32_weight(weight)
+    cached = weight.detach().to(dtype=torch.float32)
+    _FP32_CACHED[key] = cached
+    _FP32_CACHED_BYTES += nbytes
+    _release_bf16_pages(weight)
+    return cached
+
+
+def _pinned_fp32_weight(weight):
+    """Reuse up to two fp32 copies of one shape.
+
+    Gate and up projections share a shape. Two slots keep both live so every
+    length in the request multiplies the same copy instead of casting again.
+    """
+    import torch
+
+    key = (weight.shape, weight.device.type, weight.device.index)
+    slots = _FP32_PIN.get(key)
+    if slots is None:
+        slots = []
+        _FP32_PIN[key] = slots
+    ptr = weight.data_ptr()
+    for slot_ptr, buf in slots:
+        if slot_ptr == ptr:
+            return buf
+    if len(slots) >= _FP32_PIN_SLOTS:
+        _old_ptr, buf = slots.pop(0)
+    else:
+        buf = torch.empty(weight.shape, dtype=torch.float32, device=weight.device)
+    buf.copy_(weight)
+    slots.append((ptr, buf))
+    return buf
+
+
 def _fp32_linears(model):
-    """Keep stored weights. A CPU without bf16 multiply hardware is much faster in fp32."""
+    """Multiply linears in fp32. The checkpoint weights stay bf16.
+
+    A CPU without bf16 multiply hardware is much faster in fp32. The largest
+    linears keep a resident fp32 copy and release the bf16 pages. The rest reuse
+    one cast buffer. Embedding tables stay bf16; they are lookups, and a fresh
+    fp32 copy of them would be about 7 GiB.
+    """
     import torch.nn as nn
 
     heads = {}
@@ -863,7 +1089,6 @@ def _fp32_linears(model):
 
 
 def _Fp32Linear(inner):
-    import torch
     import torch.nn as nn
     import torch.nn.functional as F
 
@@ -875,9 +1100,9 @@ def _Fp32Linear(inner):
         def forward(self, hidden):
             bias = self.inner.bias
             return F.linear(
-                hidden.float(),
-                self.inner.weight.float(),
-                None if bias is None else bias.float(),
+                _fp32_view(_FP32_HIDDEN, hidden),
+                _cached_fp32_weight(self.inner.weight),
+                None if bias is None else _fp32_view(_FP32_BIAS, bias),
             )
 
     return Fp32Linear(inner)

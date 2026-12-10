@@ -57,6 +57,7 @@ from scorer.smaug import (
     _from_pretrained,
     _probe_int8,
     _requested_compute,
+    _encoder_hiddens,
     _tail_attention_masks,
     _window_units,
     ai_from_smaug,
@@ -1679,9 +1680,73 @@ class HttpTests(unittest.TestCase):
         apply_smaug_compute(model, "fp32")
         self.assertEqual(model.encoder.inner.weight.dtype, torch.bfloat16)
         self.assertIsInstance(model.token_head, nn.Linear)
-        activated = model.encoder(torch.randn(2, 4, dtype=torch.bfloat16))
+        hidden = torch.randn(2, 4, dtype=torch.bfloat16)
+        activated = model.encoder(hidden)
+        expected = torch.nn.functional.linear(hidden.float(), model.encoder.inner.weight.float())
         self.assertEqual(activated.dtype, torch.float32)
+        self.assertTrue(torch.equal(activated, expected))
         self.assertEqual(model.smaug_compute, "fp32")
+
+    def test_smaug_fp32_cache_matches_after_the_bf16_pages_drop(self):
+        import torch
+        from torch import nn
+
+        torch.manual_seed(0)
+        layer = nn.Linear(1024, 2048, bias=False)
+        layer.weight.data = torch.randn(2048, 1024, dtype=torch.bfloat16)
+        expected_weight = layer.weight.detach().float().clone()
+        hidden = torch.randn(3, 1024, dtype=torch.bfloat16)
+        expected = torch.nn.functional.linear(hidden.float(), expected_weight)
+
+        class Net(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.encoder = layer
+                self.token_head = nn.Linear(4, 3, bias=False)
+                self.window_head = nn.Linear(4, 2, bias=False)
+
+        model = Net()
+        apply_smaug_compute(model, "fp32")
+        with torch.inference_mode():
+            first = model.encoder(hidden)
+            second = model.encoder(hidden)
+        self.assertTrue(torch.equal(first, expected))
+        self.assertTrue(torch.equal(second, expected))
+        flat = model.encoder.inner.weight.detach().float().reshape(-1)
+        self.assertEqual(float(flat[2048:-2048].abs().sum()), 0.0)
+
+    def test_smaug_fp32_pin_keeps_the_cast_for_the_next_call(self):
+        import torch
+        from torch import nn
+
+        from scorer import smaug as smaug_module
+
+        torch.manual_seed(1)
+        layer = nn.Linear(1024, 2048, bias=False)
+        layer.weight.data = torch.randn(2048, 1024, dtype=torch.bfloat16)
+        hidden = torch.randn(3, 1024, dtype=torch.bfloat16)
+        expected = torch.nn.functional.linear(hidden.float(), layer.weight.detach().float())
+
+        class Net(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.encoder = layer
+                self.token_head = nn.Linear(4, 3, bias=False)
+                self.window_head = nn.Linear(4, 2, bias=False)
+
+        budget = smaug_module._FP32_CACHE_BUDGET
+        smaug_module._FP32_CACHE_BUDGET = 0
+        try:
+            model = Net()
+            apply_smaug_compute(model, "fp32")
+            with torch.inference_mode():
+                first = model.encoder(hidden)
+                model.encoder.inner.weight.data.zero_()
+                second = model.encoder(hidden)
+        finally:
+            smaug_module._FP32_CACHE_BUDGET = budget
+        self.assertTrue(torch.equal(first, expected))
+        self.assertTrue(torch.equal(second, expected))
 
     def test_smaug_kv_shared_tail_matches_the_full_window(self):
         import torch
@@ -1729,6 +1794,26 @@ class HttpTests(unittest.TestCase):
             ).last_hidden_state
         self.assertEqual(kept.shape[1], tail)
         self.assertEqual(float((full.float() - kept.float()).abs().max()), 0.0)
+        masks = _tail_attention_masks(encoder, tokens, ones)
+        with torch.inference_mode():
+            manual = _encoder_hiddens(encoder, [(tokens, masks, tail)])
+        self.assertIsNotNone(manual)
+        self.assertEqual(float((kept.float() - manual[0].float()).abs().max()), 0.0)
+        tokens_b = torch.randint(3, 128, (1, 28))
+        ones_b = torch.ones_like(tokens_b)
+        tail_b = (tokens_b.shape[1] - 1) // 2
+        masks_b = _tail_attention_masks(encoder, tokens_b, ones_b)
+        with torch.inference_mode():
+            kept_b = encoder(
+                input_ids=tokens_b,
+                attention_mask=masks_b,
+                logits_to_keep=tail_b,
+            ).last_hidden_state
+            both = _encoder_hiddens(
+                encoder, [(tokens, masks, tail), (tokens_b, masks_b, tail_b)]
+            )
+        self.assertEqual(float((kept.float() - both[0].float()).abs().max()), 0.0)
+        self.assertEqual(float((kept_b.float() - both[1].float()).abs().max()), 0.0)
 
     def test_smaug_page_windows_share_one_forward(self):
         import types
