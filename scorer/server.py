@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from scorer.curvature import ai_from_raw
 from scorer.forward import MIN_SCORE_TOKENS as SHORT_TOKENS
-from scorer.forward import ContextTooLong
+from scorer.forward import ContextTooLong, ForwardResult, token_ceiling, too_small
 from scorer.gate import PassGate
 
 MAX_BODY = 1024 * 1024
@@ -38,17 +38,31 @@ def _ai_value(scored):
     return ai_from_raw(scored.raw)
 
 
+def _not_enough(token_count):
+    return ScoreOutcome(
+        200,
+        {"reason": "not enough to score"},
+        "not enough to score",
+        token_count,
+        None,
+        None,
+        None,
+    )
+
+
+def _context_exceeded():
+    return ScoreOutcome(400, {"reason": "passage exceeds context"}, "error", None, None, None, None)
+
+
+def _busy():
+    return ScoreOutcome(429, {"reason": "busy"}, "error", None, None, None, None)
+
+
 def _from_scored(scored, forward_ms):
     if scored.token_count < SHORT_TOKENS:
-        return ScoreOutcome(
-            200,
-            {"reason": "not enough to score"},
-            "not enough to score",
-            scored.token_count,
-            None,
-            None,
-            forward_ms,
-        )
+        outcome = _not_enough(scored.token_count)
+        outcome.forward_ms = forward_ms
+        return outcome
     ai = _ai_value(scored)
     return ScoreOutcome(
         200,
@@ -61,13 +75,54 @@ def _from_scored(scored, forward_ms):
     )
 
 
+def _without_model(forward, text):
+    """A result when the passage can be ignored before a model worker is taken."""
+    if too_small(text):
+        return _not_enough(token_ceiling(text))
+    peek = getattr(forward, "peek", None)
+    if peek is None:
+        return None
+    try:
+        result = peek(text)
+    except ContextTooLong:
+        return _context_exceeded()
+    if isinstance(result, ForwardResult) and result.token_count < SHORT_TOKENS:
+        return _not_enough(result.token_count)
+    return None
+
+
 def decide(text, forward):
     started = time.perf_counter()
     try:
         scored = forward.run(text)
     except ContextTooLong:
-        return ScoreOutcome(400, {"reason": "passage exceeds context"}, "error", None, None, None, None)
+        return _context_exceeded()
     return _from_scored(scored, (time.perf_counter() - started) * 1000)
+
+
+def _gated(app, score):
+    if not app.gate.enter():
+        return _busy()
+    try:
+        return score()
+    finally:
+        app.gate.leave()
+
+
+def _pack_early(app, outcomes):
+    started = time.perf_counter()
+    for outcome in outcomes:
+        _record(app, outcome, started)
+    return ScoreOutcome(
+        200,
+        [outcome.payload for outcome in outcomes],
+        "bulk",
+        len(outcomes),
+        None,
+        None,
+        None,
+        recorded=True,
+    )
 
 
 def bearer_ok(header, token):
@@ -292,15 +347,34 @@ def make_handler(app):
                 passages = _passages(json.loads(raw.decode("utf-8")))
             except (json.JSONDecodeError, KeyError, TypeError, UnicodeDecodeError):
                 return ScoreOutcome(400, {"reason": "bad request"}, "error", None, None, None, None)
-            if not app.gate.enter():
-                return ScoreOutcome(429, {"reason": "busy"}, "error", None, None, None, None)
-            try:
-                if isinstance(passages, str):
-                    return _score_one(app, passages, record=False)
-                outcomes = _score_many(app, passages)
+            if isinstance(passages, str):
+                early = _without_model(app.forward, passages)
+                if early is not None:
+                    return early
+                return _gated(app, lambda: _score_one(app, passages, record=False))
+            ready = []
+            pending_at = []
+            pending_texts = []
+            for index, text in enumerate(passages):
+                outcome = _without_model(app.forward, text)
+                ready.append(outcome)
+                if outcome is None:
+                    pending_at.append(index)
+                    pending_texts.append(text)
+            if not pending_texts:
+                return _pack_early(app, ready)
+
+            def score_rest():
+                started = time.perf_counter()
+                for outcome in ready:
+                    if outcome is not None:
+                        _record(app, outcome, started)
+                scored = _score_many(app, pending_texts)
+                for index, outcome in zip(pending_at, scored):
+                    ready[index] = outcome
                 return ScoreOutcome(
                     200,
-                    [item.payload for item in outcomes],
+                    [outcome.payload for outcome in ready],
                     "bulk",
                     len(passages),
                     None,
@@ -308,8 +382,8 @@ def make_handler(app):
                     None,
                     recorded=True,
                 )
-            finally:
-                app.gate.leave()
+
+            return _gated(app, score_rest)
 
     return Handler
 

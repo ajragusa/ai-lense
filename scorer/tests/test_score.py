@@ -19,12 +19,16 @@ from scorer.forward import (
     ai_from_mesmer,
     resolve_gpu_layers,
     should_eval,
+    too_small,
 )
 from scorer.server import MAX_BODY, _mesmer_requested, _score_many, _worker_settings, build_app
 from scorer.telemetry import build_telemetry
 
 
-PASSAGE = "The council met on Tuesday and stayed through the evening vote."
+PASSAGE = (
+    "The council met on Tuesday and stayed through the evening vote. "
+    "They read the minutes aloud before anyone left the chamber."
+)
 TOKEN = "secret-token"
 
 
@@ -50,12 +54,16 @@ class LongForward:
 class MapForward:
     workers = 1
 
+    def __init__(self):
+        self.seen = []
+
     def run(self, text):
-        if text == "long passage":
+        self.seen.append(text)
+        if "long passage" in text:
             raise ContextTooLong()
-        if text == "boom passage":
+        if "boom passage" in text:
             raise RuntimeError("boom")
-        if text == "short passage":
+        if "short passage" in text:
             return ForwardResult(10, 0.0)
         return ForwardResult(200, 0.0)
 
@@ -91,11 +99,11 @@ class ParallelForward:
         with self._lock:
             self._current += 1
             self.peak = max(self.peak, self._current)
-        time.sleep(0.08 if text == "first" else 0.02)
+        time.sleep(0.08 if text.startswith("first") else 0.02)
         with self._lock:
             self._current -= 1
             self.seen.append(text)
-        return ForwardResult(200, 1.0 if text == "first" else 0.0)
+        return ForwardResult(200, 1.0 if text.startswith("first") else 0.0)
 
 
 def stop(server):
@@ -170,6 +178,32 @@ class CurvatureTests(unittest.TestCase):
 
 
 class ForwardSpeedTests(unittest.TestCase):
+    def _llama(self, model, n_ctx=512):
+        forward = LlamaForward.__new__(LlamaForward)
+        forward.llm = model
+        forward.n_ctx = n_ctx
+        forward._eval_lock = threading.Lock()
+        forward._tokenize_lock = threading.Lock()
+        return forward
+
+    def test_tiny_passage_skips_tokenize(self):
+        class Model:
+            def tokenize(self, data, add_bos=True):
+                raise AssertionError("tokenize")
+
+            def eval(self, tokens):
+                raise AssertionError("eval")
+
+        forward = self._llama(Model())
+        tiny = "a" * (MIN_SCORE_TOKENS - 2)
+        borderline = "a" * (MIN_SCORE_TOKENS - 1)
+        self.assertTrue(too_small(tiny))
+        self.assertFalse(too_small(borderline))
+        self.assertTrue(too_small(""))
+        scored = forward.run(tiny)
+        self.assertEqual(scored.token_count, len(tiny))
+        self.assertLess(scored.token_count, MIN_SCORE_TOKENS)
+
     def test_short_passage_does_not_eval(self):
         class Model:
             def __init__(self):
@@ -184,11 +218,8 @@ class ForwardSpeedTests(unittest.TestCase):
             def eval(self, tokens):
                 self.evals += 1
 
-        forward = LlamaForward.__new__(LlamaForward)
-        forward.llm = Model()
-        forward.n_ctx = 512
-        forward._eval_lock = threading.Lock()
-        scored = forward.run("too short")
+        forward = self._llama(Model())
+        scored = forward.run("a" * MIN_SCORE_TOKENS)
         self.assertEqual(scored.token_count, 3)
         self.assertEqual(forward.llm.evals, 0)
         self.assertFalse(should_eval(MIN_SCORE_TOKENS - 1, 512))
@@ -212,11 +243,8 @@ class ForwardSpeedTests(unittest.TestCase):
                 self.evals += 1
                 self.seen = len(tokens)
 
-        forward = LlamaForward.__new__(LlamaForward)
-        forward.llm = Model()
-        forward.n_ctx = 512
-        forward._eval_lock = threading.Lock()
-        scored = forward.run("long enough")
+        forward = self._llama(Model())
+        scored = forward.run("a" * 120)
         self.assertEqual(forward.llm.evals, 1)
         self.assertEqual(forward.llm.seen, 120)
         self.assertEqual(scored.token_count, 120)
@@ -230,12 +258,9 @@ class ForwardSpeedTests(unittest.TestCase):
             def eval(self, tokens):
                 raise AssertionError("eval")
 
-        forward = LlamaForward.__new__(LlamaForward)
-        forward.llm = Model()
-        forward.n_ctx = 512
-        forward._eval_lock = threading.Lock()
+        forward = self._llama(Model())
         with self.assertRaises(ContextTooLong):
-            forward.run("too long")
+            forward.run("a" * 600)
 
     def test_pool_frees_the_model_before_curvature(self):
         class Probe:
@@ -252,7 +277,7 @@ class ForwardSpeedTests(unittest.TestCase):
 
         probe = Probe()
         pool = ForwardPool([probe])
-        scored = pool.run("passage")
+        scored = pool.run("a" * 120)
         self.assertTrue(probe.free)
         self.assertEqual(scored.token_count, MIN_SCORE_TOKENS)
         self.assertAlmostEqual(scored.raw, 0.25)
@@ -260,14 +285,16 @@ class ForwardSpeedTests(unittest.TestCase):
     def test_mesmer_skips_short_texts(self):
         class Encoding:
             def __init__(self, text):
-                self.ids = [0] * (12 if text == "short" else 140)
+                self.ids = [0] * (12 if text.startswith("s") else 140)
 
         class Detector:
             def __init__(self):
                 self.texts = None
+                self.encoded = []
                 self.tok = self
 
             def encode(self, text, add_special_tokens=False):
+                self.encoded.append(text)
                 return Encoding(text)
 
             def predict(self, texts):
@@ -277,12 +304,50 @@ class ForwardSpeedTests(unittest.TestCase):
         forward = MesmerForward.__new__(MesmerForward)
         forward.detector = Detector()
         forward._normalize = lambda text: text
-        scored = forward.run_many(["short", "long enough"])
-        self.assertEqual(forward.detector.texts, ["long enough"])
-        self.assertEqual(scored[0].token_count, 12)
+        medium = "s" + ("a" * 120)
+        long = "b" * 140
+        scored = forward.run_many(["short", medium, long])
+        self.assertEqual(forward.detector.encoded, [medium, long])
+        self.assertEqual(forward.detector.texts, [long])
+        self.assertEqual(scored[0].token_count, len("short"))
         self.assertIsNone(scored[0].ai)
-        self.assertAlmostEqual(scored[1].ai, 0.8)
-        self.assertAlmostEqual(scored[1].raw, 0.7)
+        self.assertEqual(scored[1].token_count, 12)
+        self.assertIsNone(scored[1].ai)
+        self.assertAlmostEqual(scored[2].ai, 0.8)
+        self.assertAlmostEqual(scored[2].raw, 0.7)
+
+    def test_pool_ignores_a_short_passage_while_eval_runs(self):
+        class Probe:
+            def __init__(self):
+                self.model_name = "probe"
+                self.in_eval = threading.Event()
+                self.release = threading.Event()
+
+            def peek(self, text):
+                if "skip" in text:
+                    return ForwardResult(15, 0.0)
+                return None
+
+            def eval_passage(self, text):
+                self.in_eval.set()
+                self.release.wait(2)
+                return ForwardResult(MIN_SCORE_TOKENS, 0.1)
+
+        probe = Probe()
+        pool = ForwardPool([probe])
+        holder = threading.Thread(target=lambda: pool.run("b" * 140))
+        holder.start()
+        self.assertTrue(probe.in_eval.wait(1))
+        started = time.perf_counter()
+        tiny = pool.run("Hi")
+        skipped = pool.run("skip " + ("a" * 120))
+        elapsed = time.perf_counter() - started
+        probe.release.set()
+        holder.join(2)
+        self.assertLess(elapsed, 0.3)
+        self.assertEqual(tiny.token_count, len("Hi"))
+        self.assertEqual(skipped.token_count, 15)
+        self.assertLess(skipped.token_count, MIN_SCORE_TOKENS)
 
     def test_next_passage_starts_while_curvature_runs(self):
         class OneModel:
@@ -359,6 +424,86 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(payload, {"reason": "not enough to score"})
         self.assertNotIn("ai", payload)
+        self.assertFalse(self.forward.entered.is_set())
+
+    def test_small_passage_does_not_wait_on_the_model(self):
+        stop(self.server)
+        self.server = None
+        hold = threading.Event()
+        forward = FixedForward(token_count=200, raw=0.0, hold=hold)
+        app = build_app(forward, TOKEN, "stub.gguf")
+        server = app.serve("127.0.0.1", 0)
+        port = server.server_address[1]
+
+        def call():
+            post(port, {"text": PASSAGE}, timeout=5)
+
+        try:
+            worker = threading.Thread(target=call)
+            worker.start()
+            self.assertTrue(forward.entered.wait(2))
+            started = time.perf_counter()
+            status, payload = post(port, {"text": "Hi"}, timeout=1)
+            elapsed = time.perf_counter() - started
+            self.assertEqual(status, 200)
+            self.assertEqual(payload, {"reason": "not enough to score"})
+            self.assertLess(elapsed, 0.3)
+            status, payload = post(port, {"texts": ["Hi", "Yo"]}, timeout=1)
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                payload,
+                [{"reason": "not enough to score"}, {"reason": "not enough to score"}],
+            )
+        finally:
+            hold.set()
+            worker.join(5)
+            stop(server)
+
+    def test_token_short_passage_does_not_wait_on_the_model(self):
+        class PeekForward:
+            def __init__(self):
+                self.hold = threading.Event()
+                self.entered = threading.Event()
+                self.ran = []
+
+            def peek(self, text):
+                if "brief" in text:
+                    return ForwardResult(20, 0.0)
+                return None
+
+            def run(self, text):
+                self.entered.set()
+                self.ran.append(text)
+                self.hold.wait(5)
+                return ForwardResult(180, 0.0)
+
+        stop(self.server)
+        self.server = None
+        forward = PeekForward()
+        app = build_app(forward, TOKEN, "stub.gguf")
+        server = app.serve("127.0.0.1", 0)
+        port = server.server_address[1]
+        brief = ("a" * 140) + " brief"
+
+        def call():
+            post(port, {"text": PASSAGE}, timeout=5)
+
+        try:
+            worker = threading.Thread(target=call)
+            worker.start()
+            self.assertTrue(forward.entered.wait(2))
+            started = time.perf_counter()
+            status, payload = post(port, {"text": brief}, timeout=1)
+            elapsed = time.perf_counter() - started
+            self.assertEqual(status, 200)
+            self.assertEqual(payload, {"reason": "not enough to score"})
+            self.assertLess(elapsed, 0.3)
+            self.assertEqual(forward.ran, [PASSAGE])
+            self.assertNotIn("brief", " ".join(forward.ran))
+        finally:
+            forward.hold.set()
+            worker.join(5)
+            stop(server)
 
     def test_scored_passage_lands_on_the_cut(self):
         status, payload = post(self.port, {"text": PASSAGE})
@@ -386,9 +531,12 @@ class HttpTests(unittest.TestCase):
         self.app = build_app(self.forward, TOKEN, "stub.gguf")
         self.server = self.app.serve("127.0.0.1", 0)
         self.port = self.server.server_address[1]
+        scored = ("scored passage " * 8).strip()
+        longer = ("long passage " * 8).strip()
+        boom = ("boom passage " * 8).strip()
         status, payload = post(
             self.port,
-            {"texts": ["scored passage", "short passage", "long passage", "boom passage"]},
+            {"texts": [scored, "short passage", longer, boom]},
         )
         self.assertEqual(status, 200)
         self.assertIsInstance(payload, list)
@@ -399,6 +547,7 @@ class HttpTests(unittest.TestCase):
         self.assertNotIn("ai", payload[1])
         self.assertEqual(payload[2], {"reason": "passage exceeds context"})
         self.assertEqual(payload[3], {"reason": "error"})
+        self.assertEqual(self.forward.seen, [scored, longer, boom])
         self.assertEqual(self.app.metrics.requests, 4)
 
     def test_parallel_passages_keep_request_order(self):
@@ -410,7 +559,7 @@ class HttpTests(unittest.TestCase):
         try:
             status, payload = post(
                 server.server_address[1],
-                {"texts": ["first", "second", "third", "fourth"]},
+                {"texts": [("first " * 20).strip(), ("second " * 20).strip(), ("third " * 20).strip(), ("fourth " * 20).strip()]},
                 timeout=5,
             )
             self.assertEqual(status, 200)
@@ -422,7 +571,7 @@ class HttpTests(unittest.TestCase):
             stop(server)
 
     def test_texts_are_not_logged(self):
-        unique = "UNIQUE_BULK_PASSAGE_NOT_IN_LOGS"
+        unique = "UNIQUE_BULK_PASSAGE_NOT_IN_LOGS " * 4
         records = []
 
         class Grab(logging.Handler):
@@ -448,17 +597,19 @@ class HttpTests(unittest.TestCase):
         app = build_app(forward, TOKEN, "mesmer-ai-detector-4b")
         server = app.serve("127.0.0.1", 0)
         try:
-            status, one = post(server.server_address[1], {"text": "a long enough passage"})
+            long_enough = ("a long enough passage " * 6).strip()
+            another = ("another long passage " * 6).strip()
+            status, one = post(server.server_address[1], {"text": long_enough})
             self.assertEqual(status, 200)
             self.assertAlmostEqual(one["ai"], 0.97)
             self.assertAlmostEqual(one["raw"], 0.91)
             status, payload = post(
                 server.server_address[1],
-                {"texts": ["a long enough passage", "short", "another long passage"]},
+                {"texts": [long_enough, "short", another]},
             )
             self.assertEqual(status, 200)
             self.assertEqual(len(forward.calls), 2)
-            self.assertEqual(forward.calls[1], ["a long enough passage", "short", "another long passage"])
+            self.assertEqual(forward.calls[1], [long_enough, another])
             self.assertAlmostEqual(payload[0]["ai"], 0.97)
             self.assertEqual(payload[1], {"reason": "not enough to score"})
             self.assertAlmostEqual(payload[2]["ai"], 0.97)
@@ -544,7 +695,7 @@ class HttpTests(unittest.TestCase):
             stop(server)
 
     def test_passage_is_not_logged(self):
-        unique = "UNIQUE_PASSAGE_NOT_IN_LOGS"
+        unique = "UNIQUE_PASSAGE_NOT_IN_LOGS " * 5
         records = []
 
         class Grab(logging.Handler):
@@ -619,7 +770,7 @@ class TelemetryTests(unittest.TestCase):
         collector = ThreadingHTTPServer(("127.0.0.1", 0), Collector)
         thread = threading.Thread(target=collector.serve_forever, daemon=True)
         thread.start()
-        passage = "UNIQUE_PASSAGE_SHOULD_NOT_EXPORT"
+        passage = "UNIQUE_PASSAGE_SHOULD_NOT_EXPORT " * 4
         token = "UNIQUE_BEARER_SHOULD_NOT_EXPORT"
         try:
             endpoint = "http://127.0.0.1:" + str(collector.server_address[1]) + "/v1/traces"
