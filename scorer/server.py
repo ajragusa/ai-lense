@@ -13,6 +13,9 @@ from scorer.gate import PassGate
 from scorer.spans import mark_error, span
 
 MAX_BODY = 1024 * 1024
+# A proxy read timeout is the gap between bytes. A newline this often keeps a
+# 60 second gateway attached for the whole forward. JSON ignores the whitespace.
+KEEPALIVE_INTERVAL = 15
 logger = logging.getLogger("ai-lens-scorer")
 
 
@@ -208,6 +211,69 @@ def _write(handler, status, payload):
         return
 
 
+def _chunk(handler, payload):
+    raw = payload if isinstance(payload, (bytes, bytearray)) else bytes(payload)
+    if not raw:
+        return
+    handler.wfile.write(b"%x\r\n" % len(raw) + raw + b"\r\n")
+    handler.wfile.flush()
+
+
+def _stream_score(handler, score):
+    """After the first quiet interval, send 200 and a newline until the model returns.
+
+    A fast answer, including 400 and 429, is still one ordinary response. A score
+    that outlasts the interval keeps the proxy reading. The newlines are JSON
+    whitespace in front of the body. The body is written only after the newline
+    thread has exited, so the two never share the socket.
+    """
+    lock = threading.Lock()
+    stop = threading.Event()
+    started = threading.Event()
+
+    def beat():
+        if stop.wait(KEEPALIVE_INTERVAL):
+            return
+        with lock:
+            if stop.is_set():
+                return
+            try:
+                handler.send_response(200)
+                handler.send_header("content-type", "application/json")
+                handler.send_header("transfer-encoding", "chunked")
+                handler.end_headers()
+                handler.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                stop.set()
+                return
+            started.set()
+        while not stop.wait(KEEPALIVE_INTERVAL):
+            try:
+                _chunk(handler, b"\n")
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return
+
+    thread = threading.Thread(target=beat, daemon=True)
+    thread.start()
+    try:
+        outcome = score()
+    finally:
+        with lock:
+            stop.set()
+        thread.join()
+    if not started.is_set():
+        return outcome
+    try:
+        _chunk(handler, json.dumps(outcome.payload).encode("utf-8"))
+        handler.wfile.write(b"0\r\n\r\n")
+        handler.wfile.flush()
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        return outcome
+    outcome.status = 200
+    outcome.streamed = True
+    return outcome
+
+
 def _annotate(span, app, outcome):
     span.set_attribute("result", outcome.result_name)
     span.set_attribute("model", app.model_name)
@@ -347,7 +413,8 @@ def make_handler(app):
                         parent.set_attribute("http.route", route[:80])
                     outcome = self._dispatch(parent)
                     _finish(app, parent, outcome, started)
-                    _write(self, outcome.status, outcome.payload)
+                    if not getattr(outcome, "streamed", False):
+                        _write(self, outcome.status, outcome.payload)
             finally:
                 detach()
 
@@ -380,7 +447,7 @@ def make_handler(app):
                 early = _without_model(app.forward, passages)
                 if early is not None:
                     return early
-                return _gated(app, lambda: _score_one(app, passages, record=False))
+                return _stream_score(self, lambda: _gated(app, lambda: _score_one(app, passages, record=False)))
             ready = []
             pending_at = []
             pending_texts = []
@@ -412,7 +479,7 @@ def make_handler(app):
                     recorded=True,
                 )
 
-            return _gated(app, score_rest)
+            return _stream_score(self, lambda: _gated(app, score_rest))
 
     return Handler
 

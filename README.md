@@ -43,7 +43,7 @@ pip install -r scorer/requirements.txt
 SCORER_TOKEN=replace-me MODEL_PATH=/path/to/model.gguf python -m scorer.server
 ```
 
-The process listens on port `8787`. Put HTTPS in front of it.
+The process listens on port `8787`. Put HTTPS in front of it. A page can take longer than a minute. While the model runs, the response sends a newline every 15 seconds so a proxy with a 60 second read timeout still returns the JSON. Set that proxy's read timeout to at least 3 minutes when it buffers the upstream.
 
 `POST /score` with `{"text": "<passage>"}` or `{"texts": ["<passage>", ...]}` and `Authorization: Bearer <token>`. `SCORER_TOKEN` is the shared secret. A missing or wrong token is HTTP 401. A single passage returns one object. A list returns a JSON array of those objects, in the same order. A passage under 60 tokens is `{"reason": "not enough to score"}` and has no `ai`. A body over 1 MiB is HTTP 413. A passage longer than the loaded context is `{"reason": "passage exceeds context"}` (HTTP 400 when it was the only passage). A ninth HTTP request waiting on a request already in flight is HTTP 429.
 
