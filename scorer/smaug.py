@@ -21,6 +21,10 @@ MIN_WORDS = 50
 # a prior the model is unsure of is scored again in smaller pieces.
 SPLIT_PAST_WORDS = 100
 SPLIT_CONFIDENCE = 0.8
+# Confidence is how sure the model is of that segment's own label.
+# Clear generated passages land near 0.986. The human dialogue it still
+# labels generated lands from 0.827 to 0.937. Below this, that label is dropped.
+GENERATED_KEEP_CONFIDENCE = 0.95
 # Each piece stays long enough to score and short of the passage that one
 # window flattened. The model's own document rule is 90% human, 80% generated.
 CHUNK_WORDS = 90
@@ -225,6 +229,26 @@ def _one_confidence(result):
     return segments[0]["confidence"]
 
 
+def _count_weak_generated_as_human(result):
+    """A generated label under GENERATED_KEEP_CONFIDENCE is not kept.
+
+    Human and assisted segments stay as they are. The cutoff is on the
+    generated label's own confidence, not a comparison with a human score.
+    """
+    confidence = _one_confidence(result)
+    if confidence is None or confidence >= GENERATED_KEEP_CONFIDENCE:
+        return result
+    segments = _segments(result.get("segments"))
+    if not segments or segments[0].get("label") != "ai_generated":
+        return result
+    segment = {"label": "human", "start": segments[0]["start"], "end": segments[0]["end"]}
+    adjusted = dict(result)
+    adjusted["verdict"] = "Human"
+    adjusted["share"] = {"human": 1.0, "ai_assisted": 0.0, "ai_generated": 0.0}
+    adjusted["segments"] = [segment]
+    return adjusted
+
+
 def _should_resplit(text, result):
     if word_count(text) <= SPLIT_PAST_WORDS:
         return False
@@ -386,11 +410,15 @@ class SmaugForward:
                 if _unreliable(part):
                     parts = []
                     break
-                parts.append((start, end, part))
+                parts.append((start, end, _count_weak_generated_as_human(part)))
             if len(parts) >= 2:
                 combined = _combine(text, parts)
                 if combined is not None:
                     result = combined
+            else:
+                result = _count_weak_generated_as_human(result)
+        else:
+            result = _count_weak_generated_as_human(result)
         return _scored_result(result)
 
 
