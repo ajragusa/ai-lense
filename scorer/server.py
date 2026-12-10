@@ -473,6 +473,11 @@ def main():
         )
         workers = 1
         gpu_layers = 0
+        if os.environ.get("SCORER_WORKERS", "").strip():
+            logger.info(
+                "SCORER_WORKERS is ignored for Mesmer; one model uses all %s cores",
+                getattr(forward, "threads", workers),
+            )
     else:
         gpu_layers = resolve_gpu_layers(_optional_int("SCORER_GPU_LAYERS"), gpu_offload_supported(), gpu_device_present())
         workers, threads = _worker_settings(gpu_resident=gpu_layers != 0)
@@ -483,7 +488,14 @@ def main():
     tracer, metrics = build_telemetry()
     app = build_app(forward, token, forward.model_name, tracer, metrics)
     server = ThreadingHTTPServer(("0.0.0.0", 8787), make_handler(app))
-    logger.info("listening on 8787 model=%s workers=%s gpu_layers=%s", forward.model_name, workers, gpu_layers)
+    logger.info(
+        "listening on 8787 model=%s workers=%s threads=%s gpu_layers=%s frozen_int8=%s",
+        forward.model_name,
+        workers,
+        getattr(forward, "threads", 0),
+        gpu_layers,
+        getattr(forward, "frozen_linears", 0),
+    )
     server.serve_forever()
 
 

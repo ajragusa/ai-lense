@@ -1,7 +1,10 @@
+import logging
 import os
 import queue
 import sys
 import threading
+
+logger = logging.getLogger("ai-lens-scorer")
 
 import numpy as np
 
@@ -164,6 +167,8 @@ class MesmerForward:
     """Mesmer-4B document head. One Detector batches every passage in a request."""
 
     def __init__(self, model, int8=False, device=None, tokens_per_batch=None):
+        from scorer.mesmer_speed import prepare_mesmer
+
         detector_cls, normalize_text = _load_mesmer()
         kwargs = {"int8": int8}
         if device:
@@ -171,6 +176,11 @@ class MesmerForward:
         if tokens_per_batch:
             kwargs["tokens_per_batch"] = tokens_per_batch
         self.detector = detector_cls.from_pretrained(model, **kwargs)
+        self.threads, self.frozen_linears = prepare_mesmer(self.detector, int8)
+        self.kernels = str(getattr(self.detector, "kernels", ""))
+        device_name = str(getattr(self.detector, "device", ""))
+        if device_name.startswith("cuda") and self.kernels != "fla":
+            logger.warning("mesmer CUDA is using the pure PyTorch kernels; install fla-core")
         self._normalize = normalize_text
         self.model_name = os.path.basename(str(model).rstrip("/")) or "mesmer-ai-detector-4b"
         self.workers = 1

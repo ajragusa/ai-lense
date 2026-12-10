@@ -21,6 +21,7 @@ from scorer.forward import (
     should_eval,
     too_small,
 )
+from scorer.mesmer_speed import WARMUP_TEXT, dequant_rows, prepare_mesmer, room_to_expand
 from scorer.server import MAX_BODY, _mesmer_requested, _score_many, _worker_settings, build_app
 from scorer.telemetry import build_telemetry
 
@@ -404,6 +405,105 @@ class ForwardSpeedTests(unittest.TestCase):
             self.assertEqual(workers, 3)
         finally:
             os.environ.pop("SCORER_WORKERS", None)
+
+
+class MesmerSpeedTests(unittest.TestCase):
+    def test_int8_linears_expand_once_and_match_the_per_forward_dequant(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch is not installed")
+
+        class Backbone(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.proj = torch.nn.Module()
+                self.proj.weight = torch.randint(-40, 40, (16416, 8), dtype=torch.int8)
+                self.proj.scale = torch.rand(16416) * 0.02 + 0.001
+                self.kept = torch.nn.Module()
+                self.kept.weight = torch.ones(4, 4)
+
+        class Detector:
+            def __init__(self):
+                self.backbone = Backbone()
+                self.calls = []
+
+            def predict(self, texts):
+                self.calls.append(list(texts))
+
+        detector = Detector()
+        weight = detector.backbone.proj.weight.clone()
+        scale = detector.backbone.proj.scale.clone()
+        expected = (weight.float() * scale.float()[:, None]).to(torch.bfloat16)
+        threads, frozen = prepare_mesmer(detector, int8=True)
+        self.assertGreaterEqual(threads, 1)
+        self.assertEqual(frozen, 1)
+        self.assertIsNone(detector.backbone.proj.scale)
+        self.assertEqual(detector.backbone.proj.weight.dtype, torch.bfloat16)
+        self.assertTrue(torch.equal(detector.backbone.proj.weight, expected))
+        self.assertTrue(torch.equal(detector.backbone.proj.weight, dequant_rows(weight, scale)))
+        self.assertTrue(torch.equal(detector.backbone.kept.weight, torch.ones(4, 4)))
+        self.assertEqual(detector.calls, [[WARMUP_TEXT]])
+
+    def test_bf16_load_still_warms_up_without_expanding(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch is not installed")
+        del torch
+
+        class Detector:
+            def __init__(self):
+                self.calls = []
+
+            def predict(self, texts):
+                self.calls.append(list(texts))
+
+        detector = Detector()
+        threads, frozen = prepare_mesmer(detector, int8=False)
+        self.assertGreaterEqual(threads, 1)
+        self.assertEqual(frozen, 0)
+        self.assertEqual(detector.calls, [[WARMUP_TEXT]])
+
+    def test_tight_memory_leaves_the_int8_weights_packed(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch is not installed")
+
+        import scorer.mesmer_speed as speed
+
+        class Backbone(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.proj = torch.nn.Module()
+                self.proj.weight = torch.zeros(8, 4, dtype=torch.int8)
+                self.proj.scale = torch.ones(8)
+
+        class Detector:
+            def __init__(self):
+                self.backbone = Backbone()
+                self.calls = []
+
+            def predict(self, texts):
+                self.calls.append(list(texts))
+
+        detector = Detector()
+        original = speed.available_ram
+        speed.available_ram = lambda: 0
+        try:
+            _threads, frozen = speed.prepare_mesmer(detector, int8=True)
+        finally:
+            speed.available_ram = original
+        self.assertEqual(frozen, 0)
+        self.assertEqual(detector.backbone.proj.weight.dtype, torch.int8)
+        self.assertIsNotNone(detector.backbone.proj.scale)
+        self.assertEqual(detector.calls, [[WARMUP_TEXT]])
+
+    def test_expansion_needs_a_margin_of_free_ram(self):
+        margin = 512 * 1024 * 1024
+        self.assertTrue(room_to_expand(1000, 1000 + margin))
+        self.assertFalse(room_to_expand(1000, 1000 + margin - 1))
 
 
 class HttpTests(unittest.TestCase):
