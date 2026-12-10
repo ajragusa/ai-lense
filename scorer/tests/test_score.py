@@ -50,7 +50,14 @@ from scorer.server import (
     _worker_settings,
     build_app,
 )
-from scorer.smaug import MIN_WORDS, SmaugForward, _from_pretrained, ai_from_smaug, choose_smaug_device
+from scorer.smaug import (
+    MIN_WORDS,
+    SmaugForward,
+    _chunks,
+    _from_pretrained,
+    ai_from_smaug,
+    choose_smaug_device,
+)
 from scorer.spans import install
 from scorer.telemetry import build_telemetry, flush, shutdown
 
@@ -1275,6 +1282,113 @@ class HttpTests(unittest.TestCase):
             self.assertAlmostEqual(payload[2]["ai"], 0.6)
         finally:
             stop(server)
+
+    def test_smaug_resplits_a_long_unsure_passage(self):
+        opening = (
+            "It is a truth universally acknowledged, that a single man in possession of a "
+            "good fortune, must be in want of a wife. However little known the feelings or "
+            "views of such a man may be on his first entering a neighbourhood, this truth "
+            "is so well fixed in the minds of the surrounding families, that he is "
+            "considered the rightful property of some one or other of their daughters."
+        )
+        dialogue = (
+            " My dear Mr. Bennet, said his lady to him one day, have you heard that "
+            "Netherfield Park is let at last? Mr. Bennet replied that he had not. But it "
+            "is, returned she; for Mrs. Long has just been here, and she told me all about "
+            "it. Why, my dear, you must know, Mrs. Long says that Netherfield is taken by "
+            "a young man of large fortune from the north of England; that he came down on "
+            "Monday in a chaise and four to see the place."
+        )
+        passage = opening + dialogue
+        pieces = _chunks(passage)
+        self.assertEqual(len(pieces), 2)
+        self.assertEqual(passage[pieces[0][0] : pieces[0][1]], opening)
+        self.assertEqual(passage[pieces[1][0] : pieces[1][1]], dialogue)
+        for start, end in pieces:
+            self.assertGreaterEqual(len(passage[start:end].split()), MIN_WORDS)
+            self.assertLessEqual(len(passage[start:end].split()), 100)
+
+        class Model:
+            def __init__(self):
+                self.texts = []
+
+            def analyze(self, text, tokenizer, batch_size=8):
+                self.texts.append(text)
+                if "universally" in text and "Netherfield" in text:
+                    label, share, confidence, tokens = (
+                        "ai_generated",
+                        {"human": 0.0, "ai_assisted": 0.0, "ai_generated": 1.0},
+                        0.637,
+                        200,
+                    )
+                    verdict = "AI"
+                elif "universally" in text:
+                    label, share, confidence, tokens = (
+                        "human",
+                        {"human": 1.0, "ai_assisted": 0.0, "ai_generated": 0.0},
+                        0.919,
+                        80,
+                    )
+                    verdict = "Human"
+                else:
+                    label, share, confidence, tokens = (
+                        "ai_generated",
+                        {"human": 0.0, "ai_assisted": 0.0, "ai_generated": 1.0},
+                        0.856,
+                        90,
+                    )
+                    verdict = "AI"
+                return {
+                    "verdict": verdict,
+                    "share": share,
+                    "segments": [
+                        {"label": label, "start": 0, "end": len(text), "confidence": confidence}
+                    ],
+                    "words": len(text.split()),
+                    "tokens": tokens,
+                    "short": False,
+                    "text_scored": text,
+                }
+
+        forward = SmaugForward.__new__(SmaugForward)
+        forward.model = Model()
+        forward.tokenizer = object()
+        forward.batch_size = 8
+        scored = forward._analyze(passage)
+        self.assertEqual(len(forward.model.texts), 3)
+        self.assertEqual(scored.extra["verdict"], "Mixed")
+        self.assertGreater(scored.extra["share"]["human"], 0.4)
+        self.assertGreater(scored.extra["share"]["ai_generated"], 0.4)
+        self.assertLess(scored.ai, 0.8)
+        self.assertGreater(scored.ai, 0.4)
+        self.assertEqual(scored.token_count, 80 + 90)
+        labels = [segment["label"] for segment in scored.extra["segments"]]
+        self.assertEqual(labels, ["human", "ai_generated"])
+        self.assertNotIn(passage, str(scored.extra))
+
+        sure = "Certain human prose. " + ("word " * 120)
+        calls = []
+
+        class Sure:
+            def analyze(self, text, tokenizer, batch_size=8):
+                calls.append(text)
+                return {
+                    "verdict": "Human",
+                    "share": {"human": 1.0, "ai_assisted": 0.0, "ai_generated": 0.0},
+                    "segments": [
+                        {"label": "human", "start": 0, "end": len(text), "confidence": 0.99}
+                    ],
+                    "words": len(text.split()),
+                    "tokens": 140,
+                    "short": False,
+                    "text_scored": text,
+                }
+
+        forward.model = Sure()
+        scored = forward._analyze(sure.strip())
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(scored.extra["verdict"], "Human")
+        self.assertEqual(scored.ai, 0.0)
 
     def test_smaug_path_follows_the_flag_and_the_model_name(self):
         previous = os.environ.get("SCORER_FORWARD")
