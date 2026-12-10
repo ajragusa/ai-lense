@@ -25,7 +25,9 @@ from scorer.forward import (
 )
 from scorer.mesmer_speed import (
     WARMUP_TEXT,
+    configure_threads,
     dequant_rows,
+    freeze_quantized_linears,
     install_fp32_linear,
     prefer_fp32,
     prepare_mesmer,
@@ -701,6 +703,67 @@ print("drift_rel", round(drift_rel, 6))
         if chosen:
             self.assertLess(float(values["drift_max"]), 0.25, completed.stdout)
             self.assertLess(float(values["drift_rel"]), 0.001, completed.stdout)
+
+    def test_expanded_projection_is_faster_than_dequant_every_call(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch is not installed")
+        mkldnn = getattr(torch.backends, "mkldnn", None)
+        if mkldnn is None or not mkldnn.is_available():
+            self.skipTest("mkldnn is not available")
+
+        configure_threads()
+
+        class Block(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.proj = torch.nn.Module()
+                generator = torch.Generator().manual_seed(0)
+                # One Mesmer MLP projection: hidden 2560, intermediate 9216, paragraph of 192 tokens.
+                self.proj.weight = torch.randint(-127, 127, (9216, 2560), dtype=torch.int8, generator=generator)
+                self.proj.scale = torch.rand(9216, generator=generator) * 0.02 + 0.001
+
+        block = Block()
+        packed = block.proj.weight
+        scale = block.proj.scale
+        tokens = torch.randn(1, 192, 2560, dtype=torch.bfloat16)
+
+        def per_forward():
+            return torch.nn.functional.linear(tokens, dequant_rows(packed, scale))
+
+        def best(fn, calls=4, samples=3):
+            fn()
+            elapsed = None
+            last = None
+            for _ in range(samples):
+                started = time.perf_counter()
+                for _call in range(calls):
+                    last = fn()
+                sample = time.perf_counter() - started
+                elapsed = sample if elapsed is None else min(elapsed, sample)
+            return elapsed / calls, last
+
+        per_call, per_out = best(per_forward)
+        self.assertEqual(freeze_quantized_linears(block), 1)
+
+        def expanded():
+            return torch.nn.functional.linear(tokens, block.proj.weight)
+
+        frozen_call, frozen_out = best(expanded)
+        self.assertTrue(torch.equal(per_out, frozen_out))
+        speedup = per_call / frozen_call
+        self.assertGreater(
+            speedup,
+            4,
+            "per-forward "
+            + format(per_call * 1000, ".2f")
+            + " ms, expanded "
+            + format(frozen_call * 1000, ".2f")
+            + " ms",
+        )
+
+
 
 
 class HttpTests(unittest.TestCase):
