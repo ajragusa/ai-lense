@@ -35,6 +35,8 @@
     "scorerToken",
     "autoScan",
     "enabled",
+    "otelEndpoint",
+    "otelHeaders",
   ];
 
   function chatPayload(text, model) {
@@ -133,6 +135,8 @@
         llmToken: data.llmToken || "",
         scorerEndpoint: data.scorerEndpoint || "",
         scorerToken: data.scorerToken || "",
+        otelEndpoint: data.otelEndpoint || "",
+        otelHeaders: data.otelHeaders || "",
       };
     }
     return {
@@ -144,6 +148,8 @@
       llmToken: data.token || "",
       scorerEndpoint: "",
       scorerToken: "",
+      otelEndpoint: data.otelEndpoint || "",
+      otelHeaders: data.otelHeaders || "",
     };
   }
 
@@ -182,6 +188,8 @@
       scorerToken: settings.scorerToken,
       autoScan: settings.autoScan !== false,
       enabled: settings.enabled !== false,
+      otelEndpoint: settings.otelEndpoint || "",
+      otelHeaders: settings.otelHeaders || "",
     };
   }
 
@@ -189,7 +197,7 @@
     'A page goes out as one chat prompt. The reply is {"scores":[...]}, one number per passage. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL.';
   const SCORER_HELP =
     "A page goes out as one list of passages. The reply is an array, one result per passage, and the passages are scored together.";
-  const CONTENT_FILES = ["src/extract.js", "src/marks.js", "src/content.js"];
+  const CONTENT_FILES = ["src/extract.js", "src/marks.js", "src/trace.js", "src/content.js"];
   const CONTENT_CSS = ["src/overlay.css"];
 
   function httpPage(url) {
@@ -258,6 +266,9 @@
     const about = document.getElementById("about");
     const aboutOpen = document.getElementById("about-open");
     const pageButton = document.getElementById("score-page");
+    const otelEndpointInput = document.getElementById("otel-endpoint");
+    const otelHeadersInput = document.getElementById("otel-headers");
+    const tracePanel = document.getElementById("trace-panel");
     let settings = readSettings({});
 
     function showAbout(open) {
@@ -280,6 +291,9 @@
       if (tagline) tagline.textContent = on ? "Scores this page" : "Off. Pages are left alone.";
       if (offNote) offNote.hidden = on;
       if (pageButton) pageButton.disabled = !on;
+      if (otelEndpointInput) otelEndpointInput.value = settings.otelEndpoint || "";
+      if (otelHeadersInput) otelHeadersInput.value = settings.otelHeaders || "";
+      if (tracePanel && settings.otelEndpoint) tracePanel.open = true;
       document.body.classList.toggle("is-off", !on);
       document.querySelectorAll('input[name="mode"]').forEach((radio) => {
         radio.checked = radio.value === settings.mode;
@@ -287,6 +301,7 @@
     }
 
     function capture() {
+      captureTrace();
       if (settings.mode === SCORER) {
         settings.scorerEndpoint = endpointInput.value.trim();
         settings.scorerToken = tokenInput.value;
@@ -297,9 +312,23 @@
       settings.llmModel = modelInput ? modelInput.value.trim() : "";
     }
 
+    function captureTrace() {
+      if (otelEndpointInput) settings.otelEndpoint = otelEndpointInput.value.trim();
+      if (otelHeadersInput) settings.otelHeaders = otelHeadersInput.value;
+    }
+
     function persist(callback) {
       capture();
+      captureTrace();
       chromeApi.storage.local.set(toStored(settings), callback);
+    }
+
+    function persistTrace() {
+      captureTrace();
+      chromeApi.storage.local.set({
+        otelEndpoint: settings.otelEndpoint || "",
+        otelHeaders: settings.otelHeaders || "",
+      });
     }
 
     chromeApi.storage.local.get(STORAGE_KEYS, (stored) => {
@@ -333,6 +362,9 @@
         chromeApi.storage.local.set(toStored(settings));
       });
     }
+
+    if (otelEndpointInput) otelEndpointInput.addEventListener("change", persistTrace);
+    if (otelHeadersInput) otelHeadersInput.addEventListener("change", persistTrace);
 
     if (aboutOpen) aboutOpen.addEventListener("click", () => showAbout(true));
     const aboutBack = document.getElementById("about-back");

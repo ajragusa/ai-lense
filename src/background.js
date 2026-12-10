@@ -1,7 +1,7 @@
 "use strict";
 
 if (typeof importScripts === "function") {
-  importScripts("score.js", "popup.js", "client.js", "marks.js");
+  importScripts("trace.js", "score.js", "popup.js", "client.js", "marks.js");
 }
 
 (function (root, factory) {
@@ -26,6 +26,87 @@ if (typeof importScripts === "function") {
   function marksApi() {
     if (typeof module === "object" && module.exports) return require("./marks.js");
     return globalThis.AILens;
+  }
+
+  function traceApi() {
+    try {
+      if (typeof module === "object" && module.exports) return require("./trace.js");
+      return globalThis.AILens;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  let _pendingExport = Promise.resolve();
+
+  function openTrace(name, parent, attributes) {
+    const api = traceApi();
+    if (!api || typeof api.startSpan !== "function") {
+      return {
+        parent: "",
+        start() { return null; },
+        end() {},
+        finish() { return []; },
+      };
+    }
+    const span = api.startSpan(name, parent, attributes);
+    const spans = [];
+    return {
+      parent: span.traceparent,
+      start(child, attrs) {
+        const started = api.startSpan(child, span.traceparent, attrs);
+        return started;
+      },
+      end(child, attrs) {
+        if (!child) return;
+        spans.push(api.endSpan(child, attrs));
+      },
+      finish(attrs) {
+        spans.push(api.endSpan(span, attrs));
+        return spans.filter(Boolean);
+      },
+    };
+  }
+
+  function readOtel(chromeApi) {
+    return new Promise((resolve) => {
+      try {
+        chromeApi.storage.local.get(["otelEndpoint", "otelHeaders"], (stored) => resolve(stored || {}));
+      } catch (error) {
+        resolve({});
+      }
+    });
+  }
+
+  async function exportSpans(records, chromeApi, fetchImpl) {
+    const api = traceApi();
+    if (!api || !records || records.length === 0) return;
+    const stored = await readOtel(chromeApi);
+    const url = api.collectorUrl(stored.otelEndpoint);
+    if (!url) return;
+    const headers = Object.assign(
+      { "content-type": "application/json" },
+      api.parseOtelHeaders(stored.otelHeaders)
+    );
+    const used = fetchImpl || fetch;
+    await used(url, {
+      method: "POST",
+      headers: headers,
+      body: JSON.stringify(api.otlpPayload(records, "ai-lens")),
+    });
+  }
+
+  function scheduleExport(chromeApi, fetchImpl, records) {
+    try {
+      const job = Promise.resolve()
+        .then(() => exportSpans(records, chromeApi, fetchImpl))
+        .catch(() => {});
+      _pendingExport = _pendingExport.then(() => job).catch(() => {});
+    } catch (error) {}
+  }
+
+  function flushTraces() {
+    return _pendingExport;
   }
 
   function showPageBadge(chromeApi, tabId, percent) {
@@ -96,32 +177,61 @@ if (typeof importScripts === "function") {
     });
   }
 
-  async function handleScoreText(text, chromeApi, fetchImpl) {
+  async function handleScoreText(text, chromeApi, fetchImpl, traceparent) {
     const started = performance.now();
-    const stored = await readConfig(chromeApi);
-    const result = await lens().scoreText(
-      stored.endpoint,
-      stored.token,
-      text,
-      fetchImpl,
-      stored.model,
-      stored.mode
-    );
-    return { result: result, elapsedMs: performance.now() - started };
+    const trace = openTrace("score-text", traceparent, { passage_count: 1 });
+    let finished = null;
+    try {
+      const storageSpan = trace.start("storage.read");
+      const stored = await readConfig(chromeApi);
+      trace.end(storageSpan);
+      const result = await lens().scoreText(
+        stored.endpoint,
+        stored.token,
+        text,
+        fetchImpl,
+        stored.model,
+        stored.mode,
+        trace
+      );
+      finished = trace.finish({ mode: stored.mode, result: result && result.kind ? result.kind : "unavailable" });
+      return { result: result, elapsedMs: performance.now() - started };
+    } catch (error) {
+      if (!finished) finished = trace.finish({ result: "unavailable" });
+      throw error;
+    } finally {
+      if (finished) scheduleExport(chromeApi, fetchImpl, finished);
+    }
   }
 
-  async function handleScoreTexts(texts, chromeApi, fetchImpl) {
+  async function handleScoreTexts(texts, chromeApi, fetchImpl, traceparent) {
     const started = performance.now();
-    const stored = await readConfig(chromeApi);
-    const results = await lens().scoreTexts(
-      stored.endpoint,
-      stored.token,
-      texts,
-      fetchImpl,
-      stored.model,
-      stored.mode
-    );
-    return { results: results, elapsedMs: performance.now() - started };
+    const count = Array.isArray(texts) ? texts.length : 0;
+    const trace = openTrace("score-passages", traceparent, { passage_count: count });
+    let finished = null;
+    try {
+      const storageSpan = trace.start("storage.read");
+      const stored = await readConfig(chromeApi);
+      trace.end(storageSpan);
+      const results = await lens().scoreTexts(
+        stored.endpoint,
+        stored.token,
+        texts,
+        fetchImpl,
+        stored.model,
+        stored.mode,
+        trace
+      );
+      const api = traceApi();
+      const kind = api && typeof api.resultKind === "function" ? api.resultKind(results) : "score";
+      finished = trace.finish({ mode: stored.mode, passage_count: count, result: kind });
+      return { results: results, elapsedMs: performance.now() - started };
+    } catch (error) {
+      if (!finished) finished = trace.finish({ result: "unavailable" });
+      throw error;
+    } finally {
+      if (finished) scheduleExport(chromeApi, fetchImpl, finished);
+    }
   }
 
   function unavailableResults(texts) {
@@ -132,18 +242,23 @@ if (typeof importScripts === "function") {
   function listen(chromeApi, fetchImpl) {
     chromeApi.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message.type === "score-text") {
-        handleScoreText(message.text, chromeApi, fetchImpl).then(
+        handleScoreText(message.text, chromeApi, fetchImpl, message.traceparent).then(
           (payload) => sendResponse(payload.result),
           () => sendResponse({ kind: "unavailable" })
         );
         return true;
       }
       if (message.type === "score-passages") {
-        handleScoreTexts(message.texts, chromeApi, fetchImpl).then(
+        handleScoreTexts(message.texts, chromeApi, fetchImpl, message.traceparent).then(
           (payload) => sendResponse(payload.results),
           () => sendResponse(unavailableResults(message.texts))
         );
         return true;
+      }
+      if (message.type === "trace-export") {
+        const spans = Array.isArray(message.spans) ? message.spans : [];
+        scheduleExport(chromeApi, fetchImpl, spans);
+        return;
       }
       if (message.type === "auto-scan-state") {
         autoScanState(chromeApi).then((state) => sendResponse(state));
@@ -168,5 +283,6 @@ if (typeof importScripts === "function") {
     handleScoreText: handleScoreText,
     handleScoreTexts: handleScoreTexts,
     listen: listen,
+    flushTraces: flushTraces,
   };
 });

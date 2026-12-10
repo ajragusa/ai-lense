@@ -14,6 +14,45 @@
   let queued = false;
   let queuedForce = false;
 
+  function beginSpan(name, parent, attributes) {
+    try {
+      if (typeof lens.startSpan !== "function") return null;
+      return lens.startSpan(name, parent, attributes);
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function closeSpan(span, attributes) {
+    try {
+      if (!span || typeof lens.endSpan !== "function") return null;
+      return lens.endSpan(span, attributes);
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function traceParentOf(span) {
+    return span && span.traceparent ? span.traceparent : "";
+  }
+
+  function shipSpans(records) {
+    const spans = (records || []).filter(Boolean);
+    if (spans.length === 0) return;
+    try {
+      const pending = chrome.runtime.sendMessage({ type: "trace-export", spans: spans });
+      if (pending && typeof pending.then === "function") pending.then(() => {}, () => {});
+    } catch (error) {}
+  }
+
+  function resultKind(results) {
+    if (typeof lens.resultKind === "function") return lens.resultKind(results);
+    if (!Array.isArray(results) || results.length === 0) return "unavailable";
+    const kinds = results.map((row) => (row && row.kind) || "unavailable");
+    if (kinds.every((kind) => kind === kinds[0])) return kinds[0];
+    return "mixed";
+  }
+
   function paint(passages, results) {
     const rows = results || [];
     if (typeof lens.paintLikely === "function") lens.paintLikely(document, passages, rows);
@@ -75,18 +114,23 @@
     return lens.collect(document) || [];
   }
 
-  function requestScores(passages) {
+  function requestScores(passages, pageSpan) {
+    const groupSpan = beginSpan("group", traceParentOf(pageSpan));
     const groups = typeof lens.scoreGroups === "function"
       ? lens.scoreGroups(passages)
       : passages.map((passage) => [passage]);
     const texts = groups.map((group) => group.map((passage) => passage.text).join("\n\n"));
-    return askScores(texts).then((results) => {
+    const shipped = [closeSpan(groupSpan, { passage_count: passages.length, group_count: texts.length })];
+    const scoreSpan = beginSpan("score", traceParentOf(pageSpan), { passage_count: texts.length });
+    return askScores(texts, traceParentOf(scoreSpan)).then((results) => {
+      shipped.push(closeSpan(scoreSpan, { result: resultKind(results), passage_count: texts.length }));
+      shipSpans(shipped);
       if (typeof lens.expandScores === "function") return lens.expandScores(groups, results);
       return Array.isArray(results) ? results : unavailable(passages);
     });
   }
 
-  function askScores(texts) {
+  function askScores(texts, traceparent) {
     return new Promise((resolve) => {
       let settled = false;
       let callbackDone = false;
@@ -102,7 +146,9 @@
         resolve(null);
       };
       try {
-        const pending = chrome.runtime.sendMessage({ type: "score-passages", texts: texts }, (results) => {
+        const message = { type: "score-passages", texts: texts };
+        if (traceparent) message.traceparent = traceparent;
+        const pending = chrome.runtime.sendMessage(message, (results) => {
           callbackDone = true;
           if (chrome.runtime.lastError) fail();
           else finish(results);
@@ -152,18 +198,28 @@
       return;
     }
     if (!force && (!armed || document.visibilityState !== "visible")) return;
+    const pageSpan = beginSpan("page.score", null, { force: Boolean(force) });
+    const extractSpan = beginSpan("extract", traceParentOf(pageSpan));
     let passages = [];
     try {
       passages = collectPassages();
     } catch (error) {
+      shipSpans([
+        closeSpan(extractSpan, { result: "unavailable" }),
+        closeSpan(pageSpan, { result: "unavailable" }),
+      ]);
       return;
     }
+    const extractRecord = closeSpan(extractSpan, { passage_count: passages.length });
     if (typeof lens.pruneMarks === "function") lens.pruneMarks(document, seen);
+    const selectSpan = beginSpan("select", traceParentOf(pageSpan));
     const batch = force || typeof lens.freshPassages !== "function"
       ? passages
       : lens.freshPassages(passages, seen);
+    const selectRecord = closeSpan(selectSpan, { passage_count: batch.length });
     if (batch.length === 0) {
       if (force || armed) publish();
+      shipSpans([extractRecord, selectRecord, closeSpan(pageSpan, { passage_count: 0 })]);
       return;
     }
     running = true;
@@ -173,10 +229,12 @@
     } catch (error) {}
     const apply = (results) => {
       if (!extensionOn) {
+        shipSpans([extractRecord, selectRecord, closeSpan(pageSpan, { result: "off" })]);
         finishQueue();
         return;
       }
       const rows = Array.isArray(results) ? results : unavailable(batch);
+      const paintSpan = beginSpan("paint", traceParentOf(pageSpan), { passage_count: batch.length });
       try {
         if (force || armed) {
           paint(batch, rows);
@@ -184,10 +242,16 @@
         }
       } finally {
         if (force || armed) publish();
+        shipSpans([
+          extractRecord,
+          selectRecord,
+          closeSpan(paintSpan, { result: resultKind(rows) }),
+          closeSpan(pageSpan, { passage_count: batch.length, result: resultKind(rows) }),
+        ]);
         finishQueue();
       }
     };
-    requestScores(batch).then(apply);
+    requestScores(batch, pageSpan).then(apply);
   }
 
   function onVisible() {
@@ -227,23 +291,33 @@
         sendResponse({ passages: 0, reason: "AI Lens is off" });
         return;
       }
+      const pageSpan = beginSpan("page.score", null, { force: true });
+      const extractSpan = beginSpan("extract", traceParentOf(pageSpan));
       let passages = [];
       try {
         passages = collectPassages();
       } catch (error) {
+        shipSpans([
+          closeSpan(extractSpan, { result: "unavailable" }),
+          closeSpan(pageSpan, { result: "unavailable" }),
+        ]);
         sendResponse({ passages: 0 });
         return;
       }
+      const extractRecord = closeSpan(extractSpan, { passage_count: passages.length });
       if (passages.length === 0) {
+        shipSpans([extractRecord, closeSpan(pageSpan, { passage_count: 0 })]);
         sendResponse({ passages: 0 });
         return;
       }
       const finish = (results) => {
         if (!extensionOn) {
+          shipSpans([extractRecord, closeSpan(pageSpan, { result: "off" })]);
           try { sendResponse({ passages: 0, reason: "AI Lens is off" }); } catch (error) {}
           return;
         }
         const rows = Array.isArray(results) ? results : unavailable(passages);
+        const paintSpan = beginSpan("paint", traceParentOf(pageSpan), { passage_count: passages.length });
         let response = { passages: passages.length };
         try {
           paint(passages, rows);
@@ -257,12 +331,17 @@
         try {
           publish();
         } catch (error) {}
+        shipSpans([
+          extractRecord,
+          closeSpan(paintSpan, { result: resultKind(rows) }),
+          closeSpan(pageSpan, { passage_count: passages.length, result: resultKind(rows) }),
+        ]);
       };
       remember(passages);
       try {
         if (typeof lens.paintSpinner === "function") lens.paintSpinner(document);
       } catch (error) {}
-      requestScores(passages).then(finish);
+      requestScores(passages, pageSpan).then(finish);
       return true;
     }
     if (message.type === "auto-scan") {

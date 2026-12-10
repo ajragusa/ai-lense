@@ -386,7 +386,7 @@ test("score this page injects the content script when the tab has none", async (
   assert.equal(outcome, null);
   assert.equal(typeof calls[0].func, "function");
   assert.equal(calls[0].func(), false);
-  assert.deepEqual(calls[1].files, ["src/extract.js", "src/marks.js", "src/content.js"]);
+  assert.deepEqual(calls[1].files, ["src/extract.js", "src/marks.js", "src/trace.js", "src/content.js"]);
   assert.equal(calls[1].target.tabId, 7);
   assert.deepEqual(calls[2].files, ["src/overlay.css"]);
   assert.equal(calls[2].target.tabId, 7);
