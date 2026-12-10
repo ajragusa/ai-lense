@@ -149,6 +149,9 @@ test("a page share sets the toolbar badge for that tab", () => {
   listener({ type: "page-badge", percent: null }, { tab: { id: 4 } }, () => {});
   assert.equal(badges[3].text, "");
   assert.equal(badges[5].title, "AI Lens");
+  listener({ type: "page-badge", percent: null, reason: "not enough to score" }, { tab: { id: 4 } }, () => {});
+  assert.equal(badges[6].text, "");
+  assert.equal(badges[8].title, "AI Lens not enough to score");
 });
 
 test("the worker tells open pages when automatic scanning changes", async () => {
@@ -235,6 +238,7 @@ test("the popup explains itself and has no passage box", () => {
   const about = document.getElementById("about");
   assert.equal(about.hidden, true);
   assert.match(about.textContent, /75% Human/);
+  assert.match(about.textContent, /not enough to score/);
   assert.match(about.textContent, /Scan pages automatically/);
   assert.match(about.textContent, /Authorization: Bearer/);
   assert.match(about.textContent, /Custom Scorer/);
@@ -477,6 +481,57 @@ test("Score this page scans the active tab and shows a page it cannot score", as
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(document.getElementById("result").textContent, "this page cannot be scored");
   assert.equal(sent.length, 1);
+});
+
+test("a short page keeps the corner badge", async () => {
+  const listeners = [];
+  const messages = [];
+  const marks = require("../src/marks.js");
+  const { collect } = require("../src/extract.js");
+  const code = fs.readFileSync(path.join(__dirname, "..", "src", "content.js"), "utf8");
+  const dom = new JSDOM("<!doctype html><body><article><p>Hi there, this line is long enough to collect as a passage.</p></article></body>");
+  const document = dom.window.document;
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+  const context = {
+    chrome: {
+      runtime: {
+        onMessage: { addListener(fn) { listeners.push(fn); } },
+        sendMessage(message) {
+          messages.push(message);
+          if (message.type === "auto-scan-state") return Promise.resolve({ enabled: true, extension: true });
+          if (message.type === "score-passages") {
+            return Promise.resolve(message.texts.map(() => ({ kind: "reason", reason: "not enough to score" })));
+          }
+          return Promise.resolve();
+        },
+      },
+    },
+    document: document,
+    AILens: {
+      collect: collect,
+      paintLikely: marks.paintLikely,
+      paintBadge: marks.paintBadge,
+      paintSpinner: marks.paintSpinner,
+      clearMarks: marks.clearMarks,
+      pageShare: marks.pageShare,
+      scoreGroups: marks.scoreGroups,
+      expandScores: marks.expandScores,
+      freshPassages: marks.freshPassages,
+      pruneMarks: marks.pruneMarks,
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(code, context);
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  const badge = document.getElementById("ai-lens-badge");
+  assert.equal(badge.textContent, "not enough to score");
+  assert.equal(badge.classList.contains("grey"), true);
+  assert.equal(document.querySelector("article").contains(badge), false);
+  const published = messages.find((message) => message.type === "page-badge" && message.reason);
+  assert.equal(published.percent, null);
+  assert.equal(published.reason, "not enough to score");
+  assert.equal(listeners.length, 1);
 });
 
 test("content script registers one scan listener", async () => {

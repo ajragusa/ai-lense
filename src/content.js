@@ -64,7 +64,9 @@
     } catch (error) {}
     let pending = null;
     try {
-      pending = chrome.runtime.sendMessage({ type: "page-badge", percent: share.percent });
+      const message = { type: "page-badge", percent: share.percent };
+      if (share && share.reason) message.reason = share.reason;
+      pending = chrome.runtime.sendMessage(message);
     } catch (error) {
       pending = null;
     }

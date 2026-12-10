@@ -114,6 +114,12 @@
   color: #6d1f1a;
 }
 
+#ai-lens-badge.grey {
+  background: #eeeeee;
+  color: #333333;
+  white-space: nowrap;
+}
+
 #ai-lens-badge.ai-lens-waiting {
   background: #ffffff;
   color: #1a1a1a;

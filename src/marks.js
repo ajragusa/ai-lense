@@ -107,9 +107,19 @@
       totalCount: list.length,
       coverage: coverage,
     };
+    if (notEnoughPage(results, list.length)) share.reason = "not enough to score";
     if (scoredChars === 0 || coverage < MIN_PAGE_COVERAGE) return share;
     share.percent = Math.round((weighted / scoredChars) * 100);
     return share;
+  }
+
+  function notEnoughPage(results, count) {
+    if (count === 0) return false;
+    for (let index = 0; index < count; index += 1) {
+      const result = results && results[index];
+      if (!result || result.kind !== "reason" || result.reason !== "not enough to score") return false;
+    }
+    return true;
   }
 
   function badgeView(percent) {
@@ -259,16 +269,23 @@
   function paintBadge(document, share) {
     if (!document || typeof document.getElementById !== "function" || !document.body) return null;
     const previous = document.getElementById("ai-lens-badge");
-    if (!share || share.percent == null) {
+    const short = Boolean(share && share.percent == null && share.reason === "not enough to score");
+    if (!share || (share.percent == null && !short)) {
       if (previous) previous.remove();
       return null;
     }
     const badge = previous || document.createElement("div");
     badge.id = "ai-lens-badge";
-    badge.className = "ai-lens-badge " + shareBand(share.percent);
-    badge.textContent = scoreLabel(share.percent);
-    const scored = share.scoredCount || 0;
-    badge.title = scored + " scored passage" + (scored === 1 ? "" : "s");
+    if (short) {
+      badge.className = "ai-lens-badge grey";
+      badge.textContent = "not enough to score";
+      badge.title = "not enough to score";
+    } else {
+      badge.className = "ai-lens-badge " + shareBand(share.percent);
+      badge.textContent = scoreLabel(share.percent);
+      const scored = share.scoredCount || 0;
+      badge.title = scored + " scored passage" + (scored === 1 ? "" : "s");
+    }
     if (!badge.parentElement) document.body.appendChild(badge);
     return badge;
   }
