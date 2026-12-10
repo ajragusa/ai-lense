@@ -79,6 +79,17 @@
     };
   }
 
+  function buildScorerBulkRequest(endpoint, token, texts) {
+    const headers = { "content-type": "application/json" };
+    if (token) headers.authorization = "Bearer " + token;
+    return {
+      url: endpoint,
+      method: "POST",
+      headers: headers,
+      body: JSON.stringify({ texts: texts }),
+    };
+  }
+
   function buildScoreRequest(endpoint, token, text, model, mode) {
     const headers = { "content-type": "application/json" };
     if (token) headers.authorization = "Bearer " + token;
@@ -177,7 +188,7 @@
   const LLM_HELP =
     'A page goes out as one chat prompt. The reply is {"scores":[...]}, one number per passage. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL.';
   const SCORER_HELP =
-    "You run a program that receives the passage and returns the number. Use this when the score comes from token probabilities or a classifier, which a chat call does not return.";
+    "A page goes out as one list of passages. The reply is an array, one result per passage, and the passages are scored together.";
   const CONTENT_FILES = ["src/extract.js", "src/marks.js", "src/content.js"];
   const CONTENT_CSS = ["src/overlay.css"];
 
@@ -357,6 +368,7 @@
   return {
     buildScoreRequest: buildScoreRequest,
     buildBulkScoreRequest: buildBulkScoreRequest,
+    buildScorerBulkRequest: buildScorerBulkRequest,
     formatResult: formatResult,
     showResult: showResult,
     bindPopup: bindPopup,

@@ -28,7 +28,7 @@ The score request is sent by the extension service worker, so it does not appear
 
 **Your LLM** is the default. Set the chat-completions URL. Fill in **Model** only when the server requires a name. A page is one chat completion: the passages go out together, and the reply is `{"scores":[...]}` with one number per passage, in the same order. A page longer than 24 passages or about 12,000 characters is split into a few of those requests. If a bulk reply is not a list of that length, those passages are scored one by one. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL. The body is `messages`. `model` is included only when that field is non-empty.
 
-**Custom Scorer** is for a program you run. The score comes from token probabilities or a classifier, which a chat call does not return. Set that program's URL. There is no model field. The body is `{ "text": "<passage>" }`. The program returns `ai`, `score`, `probability`, or a chat completion whose content is that JSON. `src/score.js` already accepts those replies. The program in this repository is `scorer/`, below.
+**Custom Scorer** is for a program you run. The score comes from token probabilities or a classifier, which a chat call does not return. Set that program's URL. There is no model field. One passage sends `{ "text": "<passage>" }`. A page sends `{ "texts": ["<passage>", ...] }` and reads a JSON array of the same replies, in the same order. If that array is missing, the page falls back to one passage per request. The program returns `ai`, `score`, `probability`, or a chat completion whose content is that JSON. `src/score.js` already accepts those replies. The program in this repository is `scorer/`, below.
 
 Each mode keeps its own URL, model, and token. Switching modes does not clear the other mode. An endpoint saved by an older build loads into **Your LLM**.
 
@@ -36,7 +36,7 @@ The token goes out only as an `Authorization: Bearer` header. The page does not 
 
 ## Hosted scorer
 
-`scorer/` is a separate program. The extension does not import it. It loads one GGUF and scores a passage with the Fast-DetectGPT one-pass curvature. The same forward pass samples and scores. It does not call a chat-completions URL.
+`scorer/` is a separate program. The extension does not import it. A GGUF is scored with the Fast-DetectGPT one-pass curvature: the same forward pass samples and scores. It does not call a chat-completions URL. `SCORER_FORWARD=mesmer` loads Mesmer 4B instead, and uses that model's document head.
 
 ```bash
 pip install -r scorer/requirements.txt
@@ -45,7 +45,20 @@ SCORER_TOKEN=replace-me MODEL_PATH=/path/to/model.gguf python -m scorer.server
 
 The process listens on port `8787`. Put HTTPS in front of it.
 
-`POST /score` with `{"text": "<passage>"}` and `Authorization: Bearer <token>`. `SCORER_TOKEN` is the shared secret. A missing or wrong token is HTTP 401. A passage under 100 tokens returns `200` with `{"reason": "not enough to score"}` and no `ai`. A longer passage returns `200` with `{"ai": <number from 0 through 1>, "raw": <curvature>}`. Raw curvature `0` is the detector cut, and that cut is `ai` `0.5`. A body over 64 KiB is HTTP 413. A passage longer than the loaded context is HTTP 400. One forward pass runs at a time. A ninth request waiting on that pass is HTTP 429.
+`POST /score` with `{"text": "<passage>"}` or `{"texts": ["<passage>", ...]}` and `Authorization: Bearer <token>`. `SCORER_TOKEN` is the shared secret. A missing or wrong token is HTTP 401. A single passage returns one object. A list returns a JSON array of those objects, in the same order. A passage under 100 tokens is `{"reason": "not enough to score"}` and has no `ai`. A body over 1 MiB is HTTP 413. A passage longer than the loaded context is `{"reason": "passage exceeds context"}` (HTTP 400 when it was the only passage). A ninth HTTP request waiting on a request already in flight is HTTP 429.
+
+With a GGUF, a longer passage returns `{"ai": <number from 0 through 1>, "raw": <curvature>}`. Raw curvature `0` is the detector cut, and that cut is `ai` `0.5`. A passage under 100 tokens returns before the model runs. One model copy runs one forward at a time. With several copies, curvature runs after a copy is released, so the next passage can use it during that math. `SCORER_WORKERS` is how many copies load at startup; the default is the CPU count capped at 4, and the cores are split across those copies. Passages in one list run together, up to that many at once. When llama.cpp can offload and a GPU is present, the model loads on the GPU (`n_gpu_layers` `-1`) and the default is one copy. `SCORER_GPU_LAYERS` overrides that: `0` keeps the model on CPU, and any other count is passed through. `SCORER_WORKERS` still wins when it is set.
+
+**Mesmer 4B** uses the model's own document head instead of curvature. Set `SCORER_FORWARD=mesmer`. `MODEL_PATH` is `mesmertech/mesmer-ai-detector-4b` or a local folder of that repo; the repo id is the default when `MODEL_PATH` is unset. `MESMER_INT8=1` loads the 8-bit weights. `MESMER_DEVICE` overrides cpu or cuda. `MESMER_DETECTOR` is the path to `mesmer_detector.py` when that file is not on `PYTHONPATH`. Download it with the weights:
+
+```bash
+pip install -r scorer/requirements-mesmer.txt
+hf download mesmertech/mesmer-ai-detector-4b mesmer_detector.py --local-dir /path/to/mesmer
+SCORER_FORWARD=mesmer MODEL_PATH=/path/to/mesmer MESMER_DETECTOR=/path/to/mesmer/mesmer_detector.py MESMER_INT8=1 \
+  SCORER_TOKEN=replace-me python -m scorer.server
+```
+
+Passages long enough to score go through one batched forward. Shorter passages are left out of that forward. `ai` is `1 - p(human)`. `raw` is `p(ai)`. The weights are CC BY-NC-SA 4.0: non-commercial use, with attribution and share-alike. This repo does not ship them.
 
 The passage text and the bearer token are not written to logs, spans, or metrics. `OTEL_SERVICE_NAME` is `ai-lens-scorer`. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to export. The process still starts and scores when that variable is unset. Each `POST /score` is a span with a child span around the forward pass.
 

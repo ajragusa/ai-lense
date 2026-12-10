@@ -15,6 +15,7 @@
         interpretList: require("./score.js").interpretList,
         buildScoreRequest: require("./popup.js").buildScoreRequest,
         buildBulkScoreRequest: require("./popup.js").buildBulkScoreRequest,
+        buildScorerBulkRequest: require("./popup.js").buildScorerBulkRequest,
       };
     }
     return {
@@ -22,6 +23,7 @@
       interpretList: globalThis.AILens.interpretList,
       buildScoreRequest: globalThis.AILens.buildScoreRequest,
       buildBulkScoreRequest: globalThis.AILens.buildBulkScoreRequest,
+      buildScorerBulkRequest: globalThis.AILens.buildScorerBulkRequest,
     };
   }
 
@@ -66,6 +68,26 @@
     }
   }
 
+  async function scoreScorerBulk(endpoint, token, texts, fetchImpl) {
+    const { interpretList, buildScorerBulkRequest } = parts();
+    if (!endpoint) {
+      return texts.map(() => ({ kind: "unavailable", reason: "no endpoint" }));
+    }
+    try {
+      const usedFetch = fetchImpl || fetch;
+      const request = buildScorerBulkRequest(endpoint, token, texts);
+      const response = await usedFetch(request.url, {
+        method: request.method,
+        headers: request.headers,
+        body: request.body,
+      });
+      const body = await response.text();
+      return interpretList(response.status, body, texts.length);
+    } catch (error) {
+      return null;
+    }
+  }
+
   async function scoreText(endpoint, token, text, fetchImpl, model, mode) {
     const usedFetch = fetchImpl || fetch;
     const { interpret, buildScoreRequest } = parts();
@@ -87,6 +109,9 @@
   async function scoreTexts(endpoint, token, texts, fetchImpl, model, mode) {
     const list = Array.isArray(texts) ? texts : [];
     if (mode === "scorer") {
+      if (list.length === 0) return [];
+      const bulk = await scoreScorerBulk(endpoint, token, list, fetchImpl);
+      if (bulk) return bulk;
       const results = [];
       for (const text of list) {
         results.push(await scoreText(endpoint, token, text, fetchImpl, model, mode));

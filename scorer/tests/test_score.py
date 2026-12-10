@@ -8,9 +8,19 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from scorer.curvature import ai_from_raw, curvature
-from scorer.forward import ContextTooLong, ForwardResult
-from scorer.server import MAX_BODY, build_app
+from scorer.curvature import ai_from_raw, curvature, curvature_matrix
+from scorer.forward import (
+    MIN_SCORE_TOKENS,
+    ContextTooLong,
+    ForwardPool,
+    ForwardResult,
+    LlamaForward,
+    MesmerForward,
+    ai_from_mesmer,
+    resolve_gpu_layers,
+    should_eval,
+)
+from scorer.server import MAX_BODY, _mesmer_requested, _score_many, _worker_settings, build_app
 from scorer.telemetry import build_telemetry
 
 
@@ -35,6 +45,57 @@ class FixedForward:
 class LongForward:
     def run(self, text):
         raise ContextTooLong()
+
+
+class MapForward:
+    workers = 1
+
+    def run(self, text):
+        if text == "long passage":
+            raise ContextTooLong()
+        if text == "boom passage":
+            raise RuntimeError("boom")
+        if text == "short passage":
+            return ForwardResult(10, 0.0)
+        return ForwardResult(200, 0.0)
+
+
+class MesmerBatch:
+    def __init__(self):
+        self.calls = []
+        self.workers = 4
+
+    def run(self, text):
+        return self.run_many([text])[0]
+
+    def run_many(self, texts):
+        self.calls.append(list(texts))
+        scored = []
+        for text in texts:
+            if text == "short":
+                scored.append(ForwardResult(12, 0.1, ai=0.2))
+            else:
+                scored.append(ForwardResult(180, 0.91, ai=0.97))
+        return scored
+
+
+class ParallelForward:
+    def __init__(self, workers):
+        self.workers = workers
+        self.peak = 0
+        self._current = 0
+        self._lock = threading.Lock()
+        self.seen = []
+
+    def run(self, text):
+        with self._lock:
+            self._current += 1
+            self.peak = max(self.peak, self._current)
+        time.sleep(0.08 if text == "first" else 0.02)
+        with self._lock:
+            self._current -= 1
+            self.seen.append(text)
+        return ForwardResult(200, 1.0 if text == "first" else 0.0)
 
 
 def stop(server):
@@ -78,6 +139,206 @@ class CurvatureTests(unittest.TestCase):
         self.assertGreater(ai_from_raw(raw), 0.5)
         self.assertLessEqual(ai_from_raw(raw), 1)
 
+    def test_matrix_matches_the_row_sum(self):
+        import numpy as np
+
+        matrix = np.array(
+            [
+                [2.0, 0.5, -1.0, 0.25],
+                [0.0, 3.0, 1.0, -2.0],
+                [-0.5, 0.5, 4.0, 0.0],
+            ],
+            dtype=np.float64,
+        )
+        labels = [0, 3, 2]
+        rows = [(matrix[index].tolist(), labels[index]) for index in range(len(labels))]
+        self.assertAlmostEqual(curvature_matrix(matrix, labels), curvature(rows), places=6)
+
+    def test_float32_matrix_matches_the_row_sum(self):
+        import numpy as np
+
+        rng = np.random.default_rng(1)
+        matrix = rng.normal(size=(8, 64)).astype(np.float32)
+        labels = rng.integers(0, 64, size=8)
+        rows = [(matrix[index].tolist(), int(labels[index])) for index in range(8)]
+        self.assertAlmostEqual(curvature_matrix(matrix, labels), curvature(rows), places=4)
+
+    def test_mesmer_score_is_one_minus_human(self):
+        self.assertAlmostEqual(ai_from_mesmer([0.02, 0.97, 0.01]), 0.98)
+        self.assertEqual(ai_from_mesmer([1.0, 0.0, 0.0]), 0.0)
+        self.assertEqual(ai_from_mesmer([0.0, 0.2, 0.8]), 1.0)
+
+
+class ForwardSpeedTests(unittest.TestCase):
+    def test_short_passage_does_not_eval(self):
+        class Model:
+            def __init__(self):
+                self.evals = 0
+
+            def tokenize(self, data, add_bos=True):
+                return [1, 2, 3]
+
+            def reset(self):
+                raise AssertionError("reset")
+
+            def eval(self, tokens):
+                self.evals += 1
+
+        forward = LlamaForward.__new__(LlamaForward)
+        forward.llm = Model()
+        forward.n_ctx = 512
+        forward._eval_lock = threading.Lock()
+        scored = forward.run("too short")
+        self.assertEqual(scored.token_count, 3)
+        self.assertEqual(forward.llm.evals, 0)
+        self.assertFalse(should_eval(MIN_SCORE_TOKENS - 1, 512))
+        self.assertTrue(should_eval(MIN_SCORE_TOKENS, 512))
+
+    def test_scored_passage_evals_once(self):
+        import numpy as np
+
+        class Model:
+            def __init__(self):
+                self.evals = 0
+                self.scores = np.zeros((200, 8), dtype=np.float32)
+
+            def tokenize(self, data, add_bos=True):
+                return [1] + [0] * 119
+
+            def reset(self):
+                return None
+
+            def eval(self, tokens):
+                self.evals += 1
+                self.seen = len(tokens)
+
+        forward = LlamaForward.__new__(LlamaForward)
+        forward.llm = Model()
+        forward.n_ctx = 512
+        forward._eval_lock = threading.Lock()
+        scored = forward.run("long enough")
+        self.assertEqual(forward.llm.evals, 1)
+        self.assertEqual(forward.llm.seen, 120)
+        self.assertEqual(scored.token_count, 120)
+        self.assertEqual(scored.raw, 0.0)
+
+    def test_context_overflow_does_not_eval(self):
+        class Model:
+            def tokenize(self, data, add_bos=True):
+                return list(range(600))
+
+            def eval(self, tokens):
+                raise AssertionError("eval")
+
+        forward = LlamaForward.__new__(LlamaForward)
+        forward.llm = Model()
+        forward.n_ctx = 512
+        forward._eval_lock = threading.Lock()
+        with self.assertRaises(ContextTooLong):
+            forward.run("too long")
+
+    def test_pool_frees_the_model_before_curvature(self):
+        class Probe:
+            def __init__(self):
+                self.free = False
+                self.model_name = "probe"
+
+            def eval_passage(self, text):
+                return text
+
+            def finish(self, text):
+                self.free = pool._idle.qsize() == 1
+                return ForwardResult(MIN_SCORE_TOKENS, 0.25)
+
+        probe = Probe()
+        pool = ForwardPool([probe])
+        scored = pool.run("passage")
+        self.assertTrue(probe.free)
+        self.assertEqual(scored.token_count, MIN_SCORE_TOKENS)
+        self.assertAlmostEqual(scored.raw, 0.25)
+
+    def test_mesmer_skips_short_texts(self):
+        class Encoding:
+            def __init__(self, text):
+                self.ids = [0] * (12 if text == "short" else 140)
+
+        class Detector:
+            def __init__(self):
+                self.texts = None
+                self.tok = self
+
+            def encode(self, text, add_special_tokens=False):
+                return Encoding(text)
+
+            def predict(self, texts):
+                self.texts = list(texts)
+                return [[0.2, 0.7, 0.1] for _ in texts]
+
+        forward = MesmerForward.__new__(MesmerForward)
+        forward.detector = Detector()
+        forward._normalize = lambda text: text
+        scored = forward.run_many(["short", "long enough"])
+        self.assertEqual(forward.detector.texts, ["long enough"])
+        self.assertEqual(scored[0].token_count, 12)
+        self.assertIsNone(scored[0].ai)
+        self.assertAlmostEqual(scored[1].ai, 0.8)
+        self.assertAlmostEqual(scored[1].raw, 0.7)
+
+    def test_next_passage_starts_while_curvature_runs(self):
+        class OneModel:
+            overlap = True
+            workers = 1
+
+            def __init__(self):
+                self.first_released = threading.Event()
+                self.second_entered = threading.Event()
+                self._lock = threading.Lock()
+                self.saw_overlap = False
+
+            def run(self, text):
+                if text == "second":
+                    self.first_released.wait(0.3)
+                    self.second_entered.set()
+                    with self._lock:
+                        time.sleep(0.01)
+                    return ForwardResult(MIN_SCORE_TOKENS, 0.0)
+                with self._lock:
+                    time.sleep(0.02)
+                self.first_released.set()
+                self.saw_overlap = self.second_entered.wait(0.3)
+                return ForwardResult(MIN_SCORE_TOKENS, 0.0)
+
+        forward = OneModel()
+        outcomes = _score_many(build_app(forward, TOKEN, "stub"), ["first", "second"])
+        self.assertTrue(forward.saw_overlap)
+        self.assertEqual([item.token_count for item in outcomes], [MIN_SCORE_TOKENS, MIN_SCORE_TOKENS])
+
+    def test_gpu_layers_follow_the_device(self):
+        self.assertEqual(resolve_gpu_layers(None, False, True), 0)
+        self.assertEqual(resolve_gpu_layers(None, True, False), 0)
+        self.assertEqual(resolve_gpu_layers(None, True, True), -1)
+        self.assertEqual(resolve_gpu_layers(0, True, True), 0)
+        self.assertEqual(resolve_gpu_layers(20, False, False), 20)
+
+    def test_gpu_resident_model_is_one_worker(self):
+        previous = os.environ.pop("SCORER_WORKERS", None)
+        try:
+            workers, threads = _worker_settings(gpu_resident=True)
+            self.assertEqual(workers, 1)
+            self.assertGreaterEqual(threads, 1)
+            cpu_workers, _threads = _worker_settings(gpu_resident=False)
+            self.assertGreaterEqual(cpu_workers, 1)
+            self.assertLessEqual(cpu_workers, 4)
+        finally:
+            if previous is not None:
+                os.environ["SCORER_WORKERS"] = previous
+        os.environ["SCORER_WORKERS"] = "3"
+        try:
+            workers, _threads = _worker_settings(gpu_resident=True)
+            self.assertEqual(workers, 3)
+        finally:
+            os.environ.pop("SCORER_WORKERS", None)
+
 
 class HttpTests(unittest.TestCase):
     def setUp(self):
@@ -119,7 +380,110 @@ class HttpTests(unittest.TestCase):
         self.assertNotIn("wrong-token", json.dumps(payload))
         self.assertNotIn(PASSAGE, json.dumps(payload))
 
-    def test_body_over_64kib_is_refused(self):
+    def test_texts_come_back_as_one_array(self):
+        self.forward = MapForward()
+        stop(self.server)
+        self.app = build_app(self.forward, TOKEN, "stub.gguf")
+        self.server = self.app.serve("127.0.0.1", 0)
+        self.port = self.server.server_address[1]
+        status, payload = post(
+            self.port,
+            {"texts": ["scored passage", "short passage", "long passage", "boom passage"]},
+        )
+        self.assertEqual(status, 200)
+        self.assertIsInstance(payload, list)
+        self.assertEqual(len(payload), 4)
+        self.assertEqual(payload[0]["ai"], 0.5)
+        self.assertEqual(payload[0]["raw"], 0.0)
+        self.assertEqual(payload[1], {"reason": "not enough to score"})
+        self.assertNotIn("ai", payload[1])
+        self.assertEqual(payload[2], {"reason": "passage exceeds context"})
+        self.assertEqual(payload[3], {"reason": "error"})
+        self.assertEqual(self.app.metrics.requests, 4)
+
+    def test_parallel_passages_keep_request_order(self):
+        forward = ParallelForward(workers=4)
+        stop(self.server)
+        self.server = None
+        app = build_app(forward, TOKEN, "stub.gguf")
+        server = app.serve("127.0.0.1", 0)
+        try:
+            status, payload = post(
+                server.server_address[1],
+                {"texts": ["first", "second", "third", "fourth"]},
+                timeout=5,
+            )
+            self.assertEqual(status, 200)
+            self.assertGreater(forward.peak, 1)
+            self.assertEqual(payload[0]["raw"], 1.0)
+            self.assertEqual([item["raw"] for item in payload[1:]], [0.0, 0.0, 0.0])
+            self.assertEqual(len(forward.seen), 4)
+        finally:
+            stop(server)
+
+    def test_texts_are_not_logged(self):
+        unique = "UNIQUE_BULK_PASSAGE_NOT_IN_LOGS"
+        records = []
+
+        class Grab(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage())
+
+        handler = Grab()
+        logger = logging.getLogger("ai-lens-scorer")
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+        try:
+            post(self.port, {"texts": [unique, PASSAGE]})
+        finally:
+            logger.removeHandler(handler)
+        self.assertTrue(records)
+        self.assertNotIn(unique, "\n".join(records))
+        self.assertNotIn(TOKEN, "\n".join(records))
+
+    def test_mesmer_batch_uses_one_forward(self):
+        forward = MesmerBatch()
+        stop(self.server)
+        self.server = None
+        app = build_app(forward, TOKEN, "mesmer-ai-detector-4b")
+        server = app.serve("127.0.0.1", 0)
+        try:
+            status, one = post(server.server_address[1], {"text": "a long enough passage"})
+            self.assertEqual(status, 200)
+            self.assertAlmostEqual(one["ai"], 0.97)
+            self.assertAlmostEqual(one["raw"], 0.91)
+            status, payload = post(
+                server.server_address[1],
+                {"texts": ["a long enough passage", "short", "another long passage"]},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(len(forward.calls), 2)
+            self.assertEqual(forward.calls[1], ["a long enough passage", "short", "another long passage"])
+            self.assertAlmostEqual(payload[0]["ai"], 0.97)
+            self.assertEqual(payload[1], {"reason": "not enough to score"})
+            self.assertAlmostEqual(payload[2]["ai"], 0.97)
+        finally:
+            stop(server)
+
+    def test_mesmer_path_follows_the_model_name(self):
+        previous = os.environ.get("SCORER_FORWARD")
+        os.environ["SCORER_FORWARD"] = "mesmer"
+        try:
+            self.assertTrue(_mesmer_requested("/tmp/model.gguf"))
+        finally:
+            if previous is None:
+                os.environ.pop("SCORER_FORWARD", None)
+            else:
+                os.environ["SCORER_FORWARD"] = previous
+        self.assertFalse(_mesmer_requested("/tmp/model.gguf"))
+        self.assertTrue(_mesmer_requested("mesmertech/mesmer-ai-detector-4b"))
+
+    def test_empty_texts_is_400(self):
+        status, payload = post(self.port, {"texts": []})
+        self.assertEqual(status, 400)
+        self.assertNotIn("ai", payload)
+
+    def test_body_over_the_limit_is_refused(self):
         blob = b'{"text":"' + (b"a" * (MAX_BODY + 1)) + b'"}'
         status, payload = post(self.port, blob)
         self.assertEqual(status, 413)
