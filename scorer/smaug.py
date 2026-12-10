@@ -7,6 +7,7 @@ extension already paints.
 
 import logging
 import os
+import re
 
 from scorer.forward import MIN_SCORE_TOKENS, ForwardResult, token_ceiling, too_small
 from scorer.spans import span
@@ -16,6 +17,17 @@ logger = logging.getLogger("ai-lens-scorer")
 DEFAULT_MODEL = "abacusai/Smaug-AI-Text-Detector-E4B"
 # The model card: under 50 words the label is unreliable and `short` is true.
 MIN_WORDS = 50
+# One window stamps a single AI-share prior onto every token. Past this length,
+# a prior the model is unsure of is scored again in smaller pieces.
+SPLIT_PAST_WORDS = 100
+SPLIT_CONFIDENCE = 0.8
+# Each piece stays long enough to score and short of the passage that one
+# window flattened. The model's own document rule is 90% human, 80% generated.
+CHUNK_WORDS = 90
+HUMAN_MIN_FRACTION = 0.90
+AI_MIN_FRACTION = 0.80
+_SENT_BREAK = re.compile(r"[.!?]+[\"')\]]*")
+_ABBREVIATION = re.compile(r"(?:Mr|Mrs|Ms|Dr|St|Jr|Sr)\.$")
 # Middle of the band the extension paints as AI Assisted (above 0.5 and under 0.7).
 # A passage that is only assisted lands here. Generated still counts in full.
 ASSISTED_WEIGHT = 0.6
@@ -115,6 +127,194 @@ def _fields(result):
     return {key: value for key, value in fields.items() if value is not None}
 
 
+def _sentence_spans(text):
+    spans = []
+    start = 0
+    for match in _SENT_BREAK.finditer(text):
+        end = match.end()
+        if _ABBREVIATION.search(text[start:end]):
+            continue
+        if end > start:
+            spans.append((start, end))
+        start = end
+    if start < len(text):
+        spans.append((start, len(text)))
+    if not spans:
+        return [(0, len(text))]
+    return spans
+
+
+def _absorb_short(text, groups):
+    changed = True
+    while changed and len(groups) >= 2:
+        changed = False
+        for index, (start, end) in enumerate(groups):
+            if word_count(text[start:end]) >= MIN_WORDS:
+                continue
+            if index == 0:
+                following = groups[1]
+                groups = [(start, following[1])] + groups[2:]
+            else:
+                previous = groups[index - 1]
+                groups = groups[: index - 1] + [(previous[0], end)] + groups[index + 1 :]
+            changed = True
+            break
+    return groups
+
+
+def _split_wide(text, start, end):
+    if word_count(text[start:end]) <= CHUNK_WORDS:
+        return [(start, end)]
+    local = _sentence_spans(text[start:end])
+    spans = [(start + left, start + right) for left, right in local]
+    if len(spans) < 2:
+        return [(start, end)]
+    best = None
+    for cut in range(len(spans) - 1):
+        left_end = spans[cut][1]
+        left_words = word_count(text[start:left_end])
+        right_words = word_count(text[left_end:end])
+        if left_words < MIN_WORDS or right_words < MIN_WORDS:
+            continue
+        both_fit = left_words <= CHUNK_WORDS and right_words <= CHUNK_WORDS
+        candidate = (both_fit, -abs(left_words - right_words), left_end)
+        if best is None or candidate > best:
+            best = candidate
+    if best is None:
+        return [(start, end)]
+    left_end = best[2]
+    return _split_wide(text, start, left_end) + _split_wide(text, left_end, end)
+
+
+def _chunks(text):
+    """Sentence groups of 50 to 100 words. One group when that split does not exist."""
+    spans = _sentence_spans(text)
+    if len(spans) < 2:
+        return [(0, len(text))]
+    groups = []
+    current = [spans[0]]
+    for span_range in spans[1:]:
+        start = current[0][0]
+        have = word_count(text[start:current[-1][1]])
+        proposed = word_count(text[start:span_range[1]])
+        if have >= MIN_WORDS and proposed > CHUNK_WORDS:
+            groups.append((start, current[-1][1]))
+            current = [span_range]
+        else:
+            current.append(span_range)
+    groups.append((current[0][0], current[-1][1]))
+    groups = _absorb_short(text, groups)
+    balanced = []
+    for start, end in groups:
+        balanced.extend(_split_wide(text, start, end))
+    balanced = _absorb_short(text, balanced)
+    if len(balanced) < 2:
+        return [(0, len(text))]
+    if any(word_count(text[start:end]) < MIN_WORDS for start, end in balanced):
+        return [(0, len(text))]
+    return balanced
+
+
+def _one_confidence(result):
+    """Confidence when the model painted the passage as a single segment."""
+    if not isinstance(result, dict):
+        return None
+    segments = _segments(result.get("segments"))
+    if len(segments) != 1 or "confidence" not in segments[0]:
+        return None
+    return segments[0]["confidence"]
+
+
+def _should_resplit(text, result):
+    if word_count(text) <= SPLIT_PAST_WORDS:
+        return False
+    confidence = _one_confidence(result)
+    if confidence is None or confidence >= SPLIT_CONFIDENCE:
+        return False
+    return len(_chunks(text)) >= 2
+
+
+def _majority_label(share):
+    if not isinstance(share, dict):
+        return "human"
+    ranks = (
+        ("human", _unit(share.get("human", 0.0))),
+        ("ai_assisted", _unit(share.get("ai_assisted", share.get("assisted", 0.0)))),
+        ("ai_generated", _unit(share.get("ai_generated", share.get("generated", 0.0)))),
+    )
+    return max(ranks, key=lambda item: item[1])[0]
+
+
+def _document_verdict(share):
+    if share["human"] >= HUMAN_MIN_FRACTION:
+        return "Human"
+    if share["ai_generated"] >= AI_MIN_FRACTION:
+        return "AI"
+    return "Mixed"
+
+
+def _placed_segments(start, end, text, result):
+    piece = text[start:end]
+    scored = result.get("text_scored") if isinstance(result, dict) else None
+    segments = _segments(result.get("segments"))
+    if isinstance(scored, str) and scored == piece and segments:
+        placed = []
+        for segment in segments:
+            item = {
+                "label": segment["label"],
+                "start": start + segment["start"],
+                "end": start + segment["end"],
+            }
+            if "confidence" in segment:
+                item["confidence"] = segment["confidence"]
+            if item["end"] > item["start"]:
+                placed.append(item)
+        if placed:
+            return placed
+    item = {"label": _majority_label(result.get("share") if isinstance(result, dict) else {}), "start": start, "end": end}
+    confidences = [segment["confidence"] for segment in segments if "confidence" in segment]
+    if confidences:
+        item["confidence"] = sum(confidences) / len(confidences)
+    return [item]
+
+
+def _combine(text, parts):
+    total = sum(end - start for start, end, _result in parts)
+    if total <= 0:
+        return None
+    share = {"human": 0.0, "ai_assisted": 0.0, "ai_generated": 0.0}
+    tokens = 0
+    segments = []
+    truncated = False
+    for start, end, result in parts:
+        weight = (end - start) / total
+        part_share = result.get("share") if isinstance(result.get("share"), dict) else {}
+        share["human"] += weight * _unit(part_share.get("human", 0.0))
+        share["ai_assisted"] += weight * _unit(
+            part_share.get("ai_assisted", part_share.get("assisted", 0.0))
+        )
+        share["ai_generated"] += weight * _unit(
+            part_share.get("ai_generated", part_share.get("generated", 0.0))
+        )
+        try:
+            tokens += int(result.get("tokens") or 0)
+        except (TypeError, ValueError):
+            pass
+        if result.get("truncated") is True:
+            truncated = True
+        segments.extend(_placed_segments(start, end, text, result))
+    combined = {
+        "verdict": _document_verdict(share),
+        "share": share,
+        "segments": segments,
+        "tokens": tokens,
+        "short": False,
+    }
+    if truncated:
+        combined["truncated"] = True
+    return combined
+
+
 def _has_share(result):
     share = result.get("share")
     if not isinstance(share, dict):
@@ -179,23 +379,39 @@ class SmaugForward:
 
     def _analyze(self, text):
         result = self.model.analyze(text, self.tokenizer, batch_size=self.batch_size)
-        if _unreliable(result):
-            try:
-                tokens = int(result.get("tokens") or 0) if isinstance(result, dict) else 0
-            except (TypeError, ValueError):
-                tokens = 0
-            if tokens >= MIN_SCORE_TOKENS or tokens < 0:
-                tokens = MIN_SCORE_TOKENS - 1
-            return ForwardResult(tokens, 0.0)
-        share = result.get("share") if isinstance(result.get("share"), dict) else {}
+        if not _unreliable(result) and _should_resplit(text, result):
+            parts = []
+            for start, end in _chunks(text):
+                part = self.model.analyze(text[start:end], self.tokenizer, batch_size=self.batch_size)
+                if _unreliable(part):
+                    parts = []
+                    break
+                parts.append((start, end, part))
+            if len(parts) >= 2:
+                combined = _combine(text, parts)
+                if combined is not None:
+                    result = combined
+        return _scored_result(result)
+
+
+def _scored_result(result):
+    if _unreliable(result):
         try:
-            tokens = int(result.get("tokens") or 0)
+            tokens = int(result.get("tokens") or 0) if isinstance(result, dict) else 0
         except (TypeError, ValueError):
             tokens = 0
-        if tokens < MIN_SCORE_TOKENS:
-            tokens = MIN_SCORE_TOKENS
-        raw = _unit(share.get("ai_generated", share.get("generated", 0.0)))
-        return ForwardResult(tokens, raw, ai=ai_from_smaug(share), extra=_fields(result))
+        if tokens >= MIN_SCORE_TOKENS or tokens < 0:
+            tokens = MIN_SCORE_TOKENS - 1
+        return ForwardResult(tokens, 0.0)
+    share = result.get("share") if isinstance(result.get("share"), dict) else {}
+    try:
+        tokens = int(result.get("tokens") or 0)
+    except (TypeError, ValueError):
+        tokens = 0
+    if tokens < MIN_SCORE_TOKENS:
+        tokens = MIN_SCORE_TOKENS
+    raw = _unit(share.get("ai_generated", share.get("generated", 0.0)))
+    return ForwardResult(tokens, raw, ai=ai_from_smaug(share), extra=_fields(result))
 
 
 def _load_smaug(model_id, device):
