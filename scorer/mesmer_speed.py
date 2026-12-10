@@ -241,9 +241,35 @@ def _delta_rule(detector):
     return None
 
 
-def _cpu_kernels(detector):
-    if str(getattr(detector, "device", "cpu")).startswith("cuda"):
-        return []
+# int8 weights expand toward the bf16 checkpoint. A card with less than this free
+# cannot hold that plus the model already resident for the rest of the homelab.
+GPU_FREE_FOR_MESMER = 10 * 1024 ** 3
+
+
+def gpu_free_bytes():
+    """Free GPU bytes, or None when this process has no CUDA or ROCm device."""
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return None
+        free, _total = torch.cuda.mem_get_info()
+    except (ImportError, RuntimeError):
+        return None
+    return int(free)
+
+
+def choose_mesmer_device(requested, free_bytes, need=GPU_FREE_FOR_MESMER):
+    """A requested device wins. Otherwise a crowded GPU leaves the whole model on CPU."""
+    if requested:
+        return requested
+    if free_bytes is None or free_bytes >= need:
+        return None
+    return "cpu"
+
+
+def _delta_kernels(detector):
+    """Kernels whose recurrence we can run on CPU. fla keeps its own GPU kernel."""
     if getattr(detector, "kernels", "torch") == "fla":
         return []
     layers = getattr(getattr(detector, "backbone", None), "layers", None)
@@ -258,19 +284,49 @@ def _cpu_kernels(detector):
     return found
 
 
+def _cpu_value(value):
+    import torch
+
+    if torch.is_tensor(value) and value.device.type != "cpu":
+        return value.detach().to("cpu")
+    return value
+
+
+def _restore_device(value, device):
+    import torch
+
+    if torch.is_tensor(value) and value.device != device:
+        return value.to(device)
+    return value
+
+
+def call_on_cpu(rule, args, kwargs):
+    """Run `rule` on CPU and return its tensors on the incoming device."""
+    import torch
+
+    device = args[0].device
+    host_args = tuple(_cpu_value(value) for value in args)
+    host_kwargs = {key: _cpu_value(value) for key, value in kwargs.items()}
+    with torch.autocast(device_type="cpu", enabled=False):
+        out, state = rule(*host_args, **host_kwargs)
+    return _restore_device(out, device), _restore_device(state, device)
+
+
 def install_fast_delta(detector):
-    """Compile the CPU gated-delta recurrence. The eager kernel stays if that cannot be built."""
-    kernels = _cpu_kernels(detector)
+    """Run the gated-delta recurrence on CPU.
+
+    On a GPU the pure PyTorch kernel is a Python loop of small triangular solves,
+    and a page takes minutes. The matrix multiplies stay on the GPU. fla is left
+    alone. The original kernel is restored if this wrapper cannot run.
+    """
+    detector.fast_delta = False
+    kernels = _delta_kernels(detector)
     rule = _delta_rule(detector) if kernels else None
     if not kernels or rule is None:
         return False
-    import torch
-
-    compiled = torch.compile(rule)
 
     def delta(*args, **kwargs):
-        with torch.autocast(device_type=args[0].device.type, enabled=False):
-            return compiled(*args, **kwargs)
+        return call_on_cpu(rule, args, kwargs)
 
     detector._eager_deltas = [(kernel, kernel.delta) for kernel in kernels]
     for kernel in kernels:
@@ -319,7 +375,7 @@ def prepare_mesmer(detector, int8):
     except Exception:
         if not hooked:
             raise
-        logger.warning("mesmer compiled recurrence failed; using the eager kernel")
+        logger.warning("mesmer recurrence on CPU failed; using the kernel that came with the model")
         restore_eager_delta(detector)
         detector.predict([WARMUP_TEXT])
     return threads, frozen
