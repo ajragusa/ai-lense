@@ -191,8 +191,9 @@ class ForwardSpeedTests(unittest.TestCase):
         scored = forward.run("too short")
         self.assertEqual(scored.token_count, 3)
         self.assertEqual(forward.llm.evals, 0)
-        self.assertFalse(should_eval(MIN_SCORE_TOKENS - 1, 512))
-        self.assertTrue(should_eval(MIN_SCORE_TOKENS, 512))
+        self.assertEqual(MIN_SCORE_TOKENS, 60)
+        self.assertFalse(should_eval(59, 512))
+        self.assertTrue(should_eval(60, 512))
 
     def test_scored_passage_evals_once(self):
         import numpy as np
@@ -354,11 +355,15 @@ class HttpTests(unittest.TestCase):
             self.server = None
 
     def test_short_passage_has_no_ai(self):
-        self.forward.token_count = 20
+        self.forward.token_count = 59
         status, payload = post(self.port, {"text": "Too short."})
         self.assertEqual(status, 200)
         self.assertEqual(payload, {"reason": "not enough to score"})
         self.assertNotIn("ai", payload)
+        self.forward.token_count = 60
+        status, payload = post(self.port, {"text": PASSAGE})
+        self.assertEqual(status, 200)
+        self.assertIn("ai", payload)
 
     def test_scored_passage_lands_on_the_cut(self):
         status, payload = post(self.port, {"text": PASSAGE})

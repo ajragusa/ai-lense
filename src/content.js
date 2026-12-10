@@ -75,6 +75,17 @@
     return lens.collect(document) || [];
   }
 
+  function requestScores(passages) {
+    const groups = typeof lens.scoreGroups === "function"
+      ? lens.scoreGroups(passages)
+      : passages.map((passage) => [passage]);
+    const texts = groups.map((group) => group.map((passage) => passage.text).join("\n\n"));
+    return askScores(texts).then((results) => {
+      if (typeof lens.expandScores === "function") return lens.expandScores(groups, results);
+      return Array.isArray(results) ? results : unavailable(passages);
+    });
+  }
+
   function askScores(texts) {
     return new Promise((resolve) => {
       let settled = false;
@@ -115,7 +126,9 @@
     rememberScores(passages, results);
     const share = currentShare();
     const response = { passages: passages.length, percent: share.percent };
-    if (share.percent == null && results.length > 0 && results.every((row) => !row || row.kind !== "score")) {
+    if (share.percent == null && share.scoredCount > 0 && share.totalCount > share.scoredCount) {
+      response.reason = share.scoredCount + " of " + share.totalCount + " passages scored";
+    } else if (share.percent == null && results.length > 0 && results.every((row) => !row || row.kind !== "score")) {
       const failed = results.find((row) => row && row.reason);
       if (failed) response.reason = failed.reason;
     }
@@ -158,7 +171,6 @@
     try {
       if (typeof lens.paintSpinner === "function") lens.paintSpinner(document);
     } catch (error) {}
-    const texts = batch.map((passage) => passage.text);
     const apply = (results) => {
       if (!extensionOn) {
         finishQueue();
@@ -175,7 +187,7 @@
         finishQueue();
       }
     };
-    askScores(texts).then(apply);
+    requestScores(batch).then(apply);
   }
 
   function onVisible() {
@@ -222,8 +234,7 @@
         sendResponse({ passages: 0 });
         return;
       }
-      const texts = passages.map((passage) => passage.text);
-      if (texts.length === 0) {
+      if (passages.length === 0) {
         sendResponse({ passages: 0 });
         return;
       }
@@ -251,7 +262,7 @@
       try {
         if (typeof lens.paintSpinner === "function") lens.paintSpinner(document);
       } catch (error) {}
-      askScores(texts).then(finish);
+      requestScores(passages).then(finish);
       return true;
     }
     if (message.type === "auto-scan") {
