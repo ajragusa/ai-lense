@@ -84,10 +84,14 @@ The extension tests use Node's built-in test runner. The Python suite does not d
 ```bash
 npm install
 npm test
+pip install -r scorer/requirements.txt -r scorer/requirements-dev.txt
+black scorer
 python -m unittest discover -s scorer/tests
 ```
 
-`npm test` runs `node --test`. The suite covers the score record, passage extraction, the popup request, the page marks, and the trace export.
+`npm test` runs `node --test`. The suite covers the score record, passage extraction, the popup request, the page marks, and the trace export. Python in `scorer/` is formatted with Black. [AGENTS.md](AGENTS.md) has the commands.
+
+GitHub Actions on [ajragusa/ai-lense](https://github.com/ajragusa/ai-lense) runs the Node tests, `black --check`, and the Python tests on every pull request and every push to `main`. Pushing a `v*` tag publishes a zip of `manifest.json` and `src/` on that GitHub release. The workflow does not deploy the scorer and does not submit the extension to the Chrome Web Store.
 
 `node src/score.js` prints the fixture interpretations. `node src/extract.js fixtures/pages/article.html` prints the passage count and the first passage.
 
