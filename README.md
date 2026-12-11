@@ -41,9 +41,27 @@ Uncheck **Scan pages automatically** to stop the automatic scan. **Score this pa
 
 An article yields `p`, `blockquote`, `li`, and `div` text of at least 40 characters, and skips nav, code, tables, and reference lists. A page with `data-testid="tweetText"` yields those tweets only. Marks are drawn in a node outside the article.
 
+## Models
+
+Four kinds of model work. The first is any chat model you already host. The other three are detectors loaded by the `scorer/` program in this repository. Each has its own install and start command in [docs/deployment.md](docs/deployment.md).
+
+| Model | Popup mode | What the number is |
+| --- | --- | --- |
+| A chat model on llama.cpp, Ollama, or any OpenAI-compatible URL | **Your LLM** | The model writes `{"ai": ...}` or `{"scores":[...]}` from the prompt |
+| A GGUF causal language model | **Custom Scorer** | Fast-DetectGPT curvature of that model's token probabilities |
+| [mesmertech/mesmer-ai-detector-4b](https://huggingface.co/mesmertech/mesmer-ai-detector-4b) | **Custom Scorer** | The Mesmer document head. `ai` is `1 - p(human)`. Weights are CC BY-NC-SA 4.0 |
+| [abacusai/Smaug-AI-Text-Detector-E4B](https://huggingface.co/abacusai/Smaug-AI-Text-Detector-E4B) | **Custom Scorer** | Sentence labels rolled into one passage score. Weights are Apache License 2.0 |
+
+One scorer process loads one of those three detectors. Restart it to switch. The extension can keep a chat URL and a scorer URL at the same time.
+
+- [Deploy a chat model](docs/deployment.md#deploy-a-chat-model) covers llama.cpp's server, Ollama, and any other chat-completions URL.
+- [Deploy a GGUF with curvature](docs/deployment.md#deploy-a-gguf-with-curvature) loads a `.gguf` inside `scorer/`. That is a different process from llama.cpp's chat server, even when both read a GGUF.
+- [Deploy Mesmer 4B](docs/deployment.md#deploy-mesmer-4b).
+- [Deploy Smaug](docs/deployment.md#deploy-smaug).
+
 ## Your LLM
 
-**Your LLM** is the default. Set the chat-completions URL. Fill in **Model** only when the server requires a name. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL.
+**Your LLM** is the default. Set the chat-completions URL. Fill in **Model** only when the server requires a name. llama.cpp's server can leave that field empty when one model is loaded. Ollama requires the name you pulled. Any other OpenAI-compatible chat-completions URL uses the same popup fields.
 
 A page is one chat completion. The passages go out together, and the reply is `{"scores":[...]}` with one number per passage, in the same order. A page longer than 24 passages or about 12,000 characters is split into a few of those requests. If a bulk reply is not a list of that length, those passages are scored one by one. The body is `messages`. `model` is included only when that field is non-empty.
 
