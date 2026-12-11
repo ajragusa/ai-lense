@@ -132,11 +132,11 @@ test("a Smaug chip names the lean and the confidence", () => {
     { kind: "score", ai: 0.6, confidence: 0.9, verdict: "Mixed" },
     { kind: "score", ai: 1, confidence: 0.986, verdict: "AI" },
   ]);
-  assert.equal(overlay.children[0].textContent, "more Human 92% confidence");
+  assert.equal(overlay.children[0].textContent, "Human Written 92% confidence");
   assert.equal(overlay.children[0].classList.contains("green"), true);
   assert.equal(overlay.children[1].textContent, "AI Assisted 90% confidence");
   assert.equal(overlay.children[1].classList.contains("yellow"), true);
-  assert.equal(overlay.children[2].textContent, "more AI 99% confidence");
+  assert.equal(overlay.children[2].textContent, "AI Generated 99% confidence");
   assert.equal(overlay.children[2].classList.contains("red"), true);
 });
 
@@ -296,17 +296,17 @@ test("the page badge is the length-weighted average score", () => {
   assert.equal(scoreLabel(50), "50% Human");
   assert.equal(scoreLabel(51), "AI Assisted");
   assert.equal(scoreLabel(70), "70% AI");
-  assert.equal(scoreLabel(0, 0.92), "more Human 92% confidence");
-  assert.equal(scoreLabel(100, 0.986), "more AI 99% confidence");
+  assert.equal(scoreLabel(0, 0.92), "Human Written 92% confidence");
+  assert.equal(scoreLabel(100, 0.986), "AI Generated 99% confidence");
   assert.equal(scoreLabel(60, 0.9), "AI Assisted 90% confidence");
   assert.equal(badgeView(null).text, "");
   assert.equal(badgeView(0).text, "100%");
   assert.equal(badgeView(0).label, "100% Human");
   assert.equal(badgeView(0, 0.92).text, "92%");
-  assert.equal(badgeView(0, 0.92).label, "more Human 92% confidence");
+  assert.equal(badgeView(0, 0.92).label, "Human Written 92% confidence");
   assert.equal(badgeView(0, 0.92).color, "#1e7a3a");
   assert.equal(badgeView(100, 0.986).text, "99%");
-  assert.equal(badgeView(100, 0.986).label, "more AI 99% confidence");
+  assert.equal(badgeView(100, 0.986).label, "AI Generated 99% confidence");
   assert.equal(badgeView(60, 0.9).text, "AI");
   assert.equal(badgeView(60, 0.9).label, "AI Assisted 90% confidence");
   assert.equal(badgeView(0).color, "#1e7a3a");
@@ -333,10 +333,10 @@ test("the page badge is the length-weighted average score", () => {
   assert.equal(document.getElementById("ai-lens-badge").classList.contains("green"), true);
   assert.equal(document.getElementById("ai-lens-badge").textContent, "90% Human");
   paintBadge(document, { percent: 0, confidence: 0.92, scoredCount: 2 });
-  assert.equal(document.getElementById("ai-lens-badge").textContent, "more Human 92% confidence");
+  assert.equal(document.getElementById("ai-lens-badge").textContent, "Human Written 92% confidence");
   assert.equal(document.getElementById("ai-lens-badge").classList.contains("green"), true);
   paintBadge(document, { percent: 100, confidence: 0.986, scoredCount: 1 });
-  assert.equal(document.getElementById("ai-lens-badge").textContent, "more AI 99% confidence");
+  assert.equal(document.getElementById("ai-lens-badge").textContent, "AI Generated 99% confidence");
   assert.equal(document.getElementById("ai-lens-badge").classList.contains("red"), true);
   const waiting = paintSpinner(document);
   assert.equal(waiting.classList.contains("ai-lens-waiting"), true);

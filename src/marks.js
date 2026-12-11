@@ -24,9 +24,9 @@
     const value = Math.max(0, Math.min(100, Math.round(Number(percent))));
     const sure = confidencePercent(confidence);
     if (sure != null) {
-      if (value >= 70) return "more AI " + sure + "% confidence";
+      if (value >= 70) return "AI Generated " + sure + "% confidence";
       if (value > 50) return "AI Assisted " + sure + "% confidence";
-      return "more Human " + sure + "% confidence";
+      return "Human Written " + sure + "% confidence";
     }
     if (value >= 70) return value + "% AI";
     if (value > 50) return "AI Assisted";

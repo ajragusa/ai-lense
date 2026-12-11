@@ -268,7 +268,7 @@
     const pageButton = document.getElementById("score-page");
     const otelEndpointInput = document.getElementById("otel-endpoint");
     const otelHeadersInput = document.getElementById("otel-headers");
-    const tracePanel = document.getElementById("trace-panel");
+    const advancedPanel = document.getElementById("advanced-panel");
     let settings = readSettings({});
 
     function showAbout(open) {
@@ -293,7 +293,7 @@
       if (pageButton) pageButton.disabled = !on;
       if (otelEndpointInput) otelEndpointInput.value = settings.otelEndpoint || "";
       if (otelHeadersInput) otelHeadersInput.value = settings.otelHeaders || "";
-      if (tracePanel && settings.otelEndpoint) tracePanel.open = true;
+      if (advancedPanel && settings.otelEndpoint) advancedPanel.open = true;
       document.body.classList.toggle("is-off", !on);
       document.querySelectorAll('input[name="mode"]').forEach((radio) => {
         radio.checked = radio.value === settings.mode;
