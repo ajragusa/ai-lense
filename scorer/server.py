@@ -1,3 +1,4 @@
+import hmac
 import json
 import logging
 import os
@@ -150,9 +151,12 @@ def _pack_early(app, outcomes):
 
 
 def bearer_ok(header, token):
-    if not token or not header:
+    if not token or not isinstance(header, str):
         return False
-    return header == "Bearer " + token
+    prefix = "Bearer "
+    if not header.startswith(prefix):
+        return False
+    return hmac.compare_digest(header[len(prefix) :], token)
 
 
 class _NoopSpan:
@@ -217,6 +221,24 @@ class App:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         return server
+
+
+def _drop_unread(handler, declared):
+    """Read a body this response will not score, or close the socket.
+
+    An unread body on a keep-alive connection is parsed as the next request.
+    """
+    if declared is None or declared < 0 or declared > MAX_BODY + 65536:
+        handler.close_connection = True
+        return
+    if declared == 0:
+        if handler.headers.get("Transfer-Encoding"):
+            handler.close_connection = True
+        return
+    try:
+        handler.rfile.read(declared)
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        handler.close_connection = True
 
 
 def _write(handler, status, payload):
@@ -432,6 +454,16 @@ def make_handler(app):
         def log_message(self, fmt, *args):
             return
 
+        def do_GET(self):
+            self.close_connection = True
+            _write(
+                self,
+                404,
+                {"reason": "not found"},
+            )
+
+        do_PUT = do_DELETE = do_PATCH = do_GET
+
         def do_POST(self):
             started = time.perf_counter()
             detach = _attach_remote(self.headers)
@@ -448,30 +480,40 @@ def make_handler(app):
             finally:
                 detach()
 
+        def _declared_length(self):
+            raw = self.headers.get("Content-Length")
+            if raw is None:
+                return 0
+            try:
+                return int(raw)
+            except ValueError:
+                return None
+
         def _dispatch(self, parent):
-            if self.path.split("?", 1)[0] != "/score":
+            declared = self._declared_length()
+            route = self.path.split("?", 1)[0]
+            if route != "/score":
+                _drop_unread(self, declared)
                 return ScoreOutcome(
                     404, {"reason": "not found"}, "error", None, None, None, None
                 )
-            try:
-                declared = int(self.headers.get("Content-Length", "0"))
-            except ValueError:
-                declared = 0
+            if declared is None or declared < 0:
+                self.close_connection = True
+                return ScoreOutcome(
+                    400, {"reason": "bad request"}, "error", None, None, None, None
+                )
             if declared <= 0:
+                _drop_unread(self, declared)
                 return ScoreOutcome(
                     400, {"reason": "bad request"}, "error", None, None, None, None
                 )
             if declared > MAX_BODY:
-                # A body just over the limit is drained so the client can read the 413.
-                # A huge Content-Length is dropped instead of being buffered.
-                if declared <= MAX_BODY + 65536:
-                    self.rfile.read(declared)
-                else:
-                    self.close_connection = True
+                _drop_unread(self, declared)
                 return ScoreOutcome(
                     413, {"reason": "body too large"}, "error", None, None, None, None
                 )
             if not bearer_ok(self.headers.get("Authorization"), app.token):
+                _drop_unread(self, declared)
                 return ScoreOutcome(
                     401,
                     {"reason": "unauthorized"},
@@ -720,6 +762,18 @@ def _load_model(model_path):
     return forward, workers, gpu_layers
 
 
+def listen_address():
+    host = os.environ.get("SCORER_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    raw = os.environ.get("SCORER_PORT", "8787").strip() or "8787"
+    try:
+        port = int(raw)
+    except ValueError:
+        raise SystemExit("SCORER_PORT must be a whole number")
+    if port < 1 or port > 65535:
+        raise SystemExit("SCORER_PORT must be from 1 through 65535")
+    return host, port
+
+
 def main():
     token = os.environ.get("SCORER_TOKEN", "")
     model_path = _resolve_model_path(os.environ.get("MODEL_PATH", ""))
@@ -737,9 +791,12 @@ def main():
             load.set_attribute("workers", workers)
             load.set_attribute("gpu_layers", gpu_layers)
     app = build_app(forward, token, forward.model_name, tracer, metrics)
-    server = ThreadingHTTPServer(("0.0.0.0", 8787), make_handler(app))
+    host, port = listen_address()
+    server = ThreadingHTTPServer((host, port), make_handler(app))
     logger.info(
-        "listening on 8787 model=%s workers=%s threads=%s gpu_layers=%s frozen_int8=%s compute=%s fast_delta=%s device=%s",
+        "listening on %s:%s model=%s workers=%s threads=%s gpu_layers=%s frozen_int8=%s compute=%s fast_delta=%s device=%s",
+        host,
+        port,
         forward.model_name,
         workers,
         getattr(forward, "threads", 0),

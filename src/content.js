@@ -14,6 +14,8 @@
   let queued = false;
   let queuedForce = false;
   let quietUntil = 0;
+  let resumeTimer = 0;
+  let sawLimit = false;
 
   function beginSpan(name, parent, attributes) {
     try {
@@ -73,8 +75,31 @@
   function rememberScores(passages, results) {
     passages.forEach((passage, index) => {
       if (!passage.node) return;
-      scores.set(passage.node, { text: passage.text, result: results[index] });
+      const next = results[index];
+      const prior = scores.get(passage.node);
+      if (next && next.reason === "rate limit" && prior && prior.result && prior.result.kind === "score") return;
+      scores.set(passage.node, { text: passage.text, result: next });
     });
+  }
+
+  function releaseLimited(passages, results) {
+    if (!Array.isArray(results)) return;
+    passages.forEach((passage, index) => {
+      const row = results[index];
+      if (!passage.node || !row || row.reason !== "rate limit") return;
+      if (seen.get(passage.node) === passage.text) seen.delete(passage.node);
+    });
+  }
+
+  function noteLimit(results) {
+    sawLimit = Array.isArray(results) && results.some((row) => row && row.reason === "rate limit");
+    if (sawLimit) return;
+    for (const row of scores.values()) {
+      if (row.result && row.result.reason === "rate limit") {
+        sawLimit = true;
+        return;
+      }
+    }
   }
 
   function currentShare() {
@@ -175,6 +200,8 @@
 
   function describe(passages, results) {
     rememberScores(passages, results);
+    releaseLimited(passages, results);
+    noteLimit(results);
     const share = currentShare();
     const response = { passages: passages.length, percent: share.percent };
     if (share.confidence != null) response.confidence = share.confidence;
@@ -185,22 +212,57 @@
       const failed = results.find((row) => row && row.reason);
       if (failed) response.reason = failed.reason;
     }
+    if (sawLimit) {
+      if (share.percent != null && typeof lens.scoreLabel === "function") {
+        response.reason = lens.scoreLabel(share.percent, share.confidence, share.verdict) + ", rate limit";
+      } else if (response.reason && response.reason !== "rate limit") {
+        response.reason = response.reason + ", rate limit";
+      } else if (!response.reason) {
+        response.reason = "rate limit";
+      }
+    }
     return response;
+  }
+
+  function clock() {
+    const view = document.defaultView;
+    const start = view && typeof view.setTimeout === "function" ? view.setTimeout.bind(view) : null;
+    const stop = view && typeof view.clearTimeout === "function" ? view.clearTimeout.bind(view) : null;
+    return {
+      start: start || (typeof setTimeout === "function" ? setTimeout : null),
+      stop: stop || (typeof clearTimeout === "function" ? clearTimeout : null),
+    };
+  }
+
+  function clearResume() {
+    if (!resumeTimer) return;
+    const stop = clock().stop;
+    if (stop) stop(resumeTimer);
+    resumeTimer = 0;
+  }
+
+  function scheduleResume() {
+    const wait = quietUntil - Date.now();
+    if (wait <= 0 || resumeTimer) return;
+    const start = clock().start;
+    if (!start) return;
+    resumeTimer = start(() => {
+      resumeTimer = 0;
+      kick(false);
+    }, wait);
   }
 
   function holdForLimit(results) {
     if (!Array.isArray(results)) return;
-    if (results.some((row) => row && row.reason === "rate limit")) quietUntil = Date.now() + 15000;
+    if (!results.some((row) => row && row.reason === "rate limit")) return;
+    quietUntil = Date.now() + 15000;
+    scheduleResume();
   }
 
   function withLimit(share) {
-    if (!share || share.percent != null) return share;
-    for (const row of scores.values()) {
-      if (row.result && row.result.reason === "rate limit") {
-        return Object.assign({}, share, { reason: "rate limit" });
-      }
-    }
-    return share;
+    if (!share || !sawLimit) return share;
+    if (share.percent == null) return Object.assign({}, share, { reason: "rate limit" });
+    return Object.assign({}, share, { limited: true });
   }
 
   function finishQueue() {
@@ -214,7 +276,10 @@
 
   function kick(force) {
     if (!extensionOn) return;
-    if (!force && Date.now() < quietUntil) return;
+    if (!force && Date.now() < quietUntil) {
+      scheduleResume();
+      return;
+    }
     if (running) {
       queued = true;
       if (force) queuedForce = true;
@@ -262,6 +327,8 @@
         if (force || armed) {
           paint(batch, rows);
           rememberScores(batch, rows);
+          releaseLimited(batch, rows);
+          noteLimit(rows);
         }
       } finally {
         if (force || armed) publish();
@@ -286,6 +353,8 @@
     armed = true;
     seen.clear();
     scores.clear();
+    sawLimit = false;
+    clearResume();
     if (typeof lens.clearMarks === "function") lens.clearMarks(document);
     publish();
     if (!stopWatch && typeof lens.watchPassages === "function") {
@@ -297,6 +366,8 @@
 
   function disarm() {
     armed = false;
+    sawLimit = false;
+    clearResume();
     if (stopWatch) {
       stopWatch();
       stopWatch = null;

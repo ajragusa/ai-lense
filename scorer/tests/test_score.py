@@ -49,6 +49,7 @@ from scorer.server import (
     _smaug_batch,
     _worker_settings,
     build_app,
+    listen_address,
 )
 from scorer.smaug import (
     MIN_WORDS,
@@ -66,7 +67,7 @@ from scorer.smaug import (
     choose_smaug_device,
     choose_smaug_runtime,
 )
-from scorer.spans import install
+from scorer.spans import install, span
 from scorer.telemetry import build_telemetry, flush, shutdown
 
 
@@ -162,6 +163,27 @@ class ParallelForward:
 def stop(server):
     server.shutdown()
     server.server_close()
+
+
+def _read_response(sock):
+    sock.settimeout(2)
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+    head, _, rest = data.partition(b"\r\n\r\n")
+    length = 0
+    for line in head.split(b"\r\n")[1:]:
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":", 1)[1].strip())
+    while len(rest) < length:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        rest += chunk
+    return head + b"\r\n\r\n" + rest[:length]
 
 
 def post(port, body, token=TOKEN, timeout=5, headers=None):
@@ -2051,20 +2073,51 @@ class HttpTests(unittest.TestCase):
             _window_units([1, 2, 3, 4, 5], step=8, stride=4), [(0, [1, 2, 3, 4, 5])]
         )
 
-    def test_smaug_loader_keeps_trust_remote_code(self):
+    def test_smaug_loader_trusts_the_published_checkpoint_only(self):
+        import tempfile
+
         class First:
             def from_pretrained(self, model_id, **kwargs):
                 self.model_id = model_id
                 self.kwargs = kwargs
                 return "loaded"
 
+        published = "abacusai/Smaug-AI-Text-Detector-E4B"
         loader = First()
-        self.assertEqual(
-            _from_pretrained(loader, "abacusai/Smaug-AI-Text-Detector-E4B"), "loaded"
-        )
-        self.assertEqual(loader.model_id, "abacusai/Smaug-AI-Text-Detector-E4B")
+        self.assertEqual(_from_pretrained(loader, published), "loaded")
+        self.assertEqual(loader.model_id, published)
         self.assertTrue(loader.kwargs["trust_remote_code"])
         self.assertIn("dtype", loader.kwargs)
+
+        other = First()
+        self.assertEqual(_from_pretrained(other, "someone/other-detector"), "loaded")
+        self.assertNotIn("trust_remote_code", other.kwargs)
+
+        with tempfile.TemporaryDirectory() as directory:
+            local = First()
+            self.assertEqual(_from_pretrained(local, directory), "loaded")
+            self.assertTrue(local.kwargs["trust_remote_code"])
+
+        previous_trust = os.environ.pop("SCORER_TRUST_REMOTE_CODE", None)
+        previous_revision = os.environ.pop("SCORER_REVISION", None)
+        try:
+            os.environ["SCORER_TRUST_REMOTE_CODE"] = "1"
+            os.environ["SCORER_REVISION"] = "abc123"
+            opted = First()
+            self.assertEqual(
+                _from_pretrained(opted, "someone/other-detector"), "loaded"
+            )
+            self.assertTrue(opted.kwargs["trust_remote_code"])
+            self.assertEqual(opted.kwargs["revision"], "abc123")
+        finally:
+            if previous_trust is None:
+                os.environ.pop("SCORER_TRUST_REMOTE_CODE", None)
+            else:
+                os.environ["SCORER_TRUST_REMOTE_CODE"] = previous_trust
+            if previous_revision is None:
+                os.environ.pop("SCORER_REVISION", None)
+            else:
+                os.environ["SCORER_REVISION"] = previous_revision
 
         class Older:
             def __init__(self):
@@ -2080,7 +2133,7 @@ class HttpTests(unittest.TestCase):
                 return "loaded"
 
         older = Older()
-        self.assertEqual(_from_pretrained(older, "local-smaug"), "loaded")
+        self.assertEqual(_from_pretrained(older, published), "loaded")
         self.assertTrue(
             all(call.get("trust_remote_code") is True for call in older.calls)
         )
@@ -2338,6 +2391,94 @@ class TelemetryTests(unittest.TestCase):
         rendered = json.dumps([dict(span.attributes) for span in spans], default=str)
         self.assertNotIn(TOKEN, rendered)
         self.assertNotIn(PASSAGE, rendered)
+
+    def test_unauthorized_body_is_not_the_next_request(self):
+        import socket
+
+        forward = FixedForward(token_count=200, raw=0.0)
+        server = build_app(forward, TOKEN, "stub.gguf").serve("127.0.0.1", 0)
+        port = server.server_address[1]
+        inner = json.dumps({"text": PASSAGE}).encode("utf-8")
+        smuggle = (
+            b"POST /score HTTP/1.1\r\n"
+            b"Host: 127.0.0.1\r\n"
+            b"Content-Length: " + str(len(inner)).encode("ascii") + b"\r\n"
+            b"Authorization: Bearer " + TOKEN.encode("utf-8") + b"\r\n"
+            b"\r\n" + inner
+        )
+        first = (
+            b"POST /score HTTP/1.1\r\n"
+            b"Host: 127.0.0.1\r\n"
+            b"Content-Length: " + str(len(smuggle)).encode("ascii") + b"\r\n"
+            b"Authorization: Bearer nope\r\n"
+            b"Connection: keep-alive\r\n"
+            b"\r\n" + smuggle
+        )
+        sock = socket.create_connection(("127.0.0.1", port), timeout=2)
+        try:
+            sock.sendall(first)
+            raw = _read_response(sock)
+            self.assertIn(b"401", raw.split(b"\r\n", 1)[0])
+            self.assertNotIn(b'"ai"', raw)
+            self.assertFalse(forward.entered.is_set())
+            legit = json.dumps({"text": PASSAGE}).encode("utf-8")
+            second = (
+                b"POST /score HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Content-Length: " + str(len(legit)).encode("ascii") + b"\r\n"
+                b"Authorization: Bearer " + TOKEN.encode("utf-8") + b"\r\n"
+                b"Connection: close\r\n"
+                b"\r\n" + legit
+            )
+            sock.sendall(second)
+            follow = _read_response(sock)
+        finally:
+            sock.close()
+            stop(server)
+        self.assertIn(b"200", follow.split(b"\r\n", 1)[0])
+        self.assertIn(b'"ai"', follow)
+        self.assertTrue(forward.entered.is_set())
+
+    def test_listen_address_defaults_to_loopback(self):
+        host = os.environ.pop("SCORER_HOST", None)
+        port = os.environ.pop("SCORER_PORT", None)
+        try:
+            self.assertEqual(listen_address(), ("127.0.0.1", 8787))
+            os.environ["SCORER_HOST"] = "0.0.0.0"
+            os.environ["SCORER_PORT"] = "9000"
+            self.assertEqual(listen_address(), ("0.0.0.0", 9000))
+            os.environ["SCORER_PORT"] = "nope"
+            with self.assertRaises(SystemExit):
+                listen_address()
+        finally:
+            if host is None:
+                os.environ.pop("SCORER_HOST", None)
+            else:
+                os.environ["SCORER_HOST"] = host
+            if port is None:
+                os.environ.pop("SCORER_PORT", None)
+            else:
+                os.environ["SCORER_PORT"] = port
+
+    def test_span_attributes_drop_bearer_text(self):
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+            InMemorySpanExporter,
+        )
+
+        memory = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(memory))
+        install(provider.get_tracer("ai-lens-scorer"))
+        with span("probe", note="Bearer secret-token", headers="secret", token_count=3):
+            pass
+        rendered = json.dumps(
+            [dict(item.attributes) for item in memory.get_finished_spans()], default=str
+        )
+        self.assertNotIn("secret-token", rendered)
+        self.assertNotIn("Bearer", rendered)
+        self.assertIn("token_count", rendered)
 
     def test_unauthorized_does_not_read_or_score(self):
         from opentelemetry.sdk.trace import TracerProvider

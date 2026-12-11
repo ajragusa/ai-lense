@@ -96,6 +96,28 @@ test("timeline marks a tweet in its score band and not the outside paragraph", (
   assert.equal(article.contains(overlay), false);
 });
 
+test("a rate limit leaves a score that is already on the page", () => {
+  const dom = new JSDOM("<!doctype html><body><article><p>One</p><p>Two</p></article></body>");
+  const document = dom.window.document;
+  const nodes = [...document.querySelectorAll("p")];
+  const passages = nodes.map((node, index) => ({ id: "p" + index, text: "passage " + index, node }));
+  paintLikely(document, passages, [
+    { kind: "score", ai: 0.2 },
+    { kind: "score", ai: 0.91 },
+  ]);
+  const overlay = paintLikely(document, passages, [
+    { kind: "score", ai: 0.2 },
+    { kind: "reason", reason: "rate limit" },
+  ]);
+  assert.equal(overlay.children.length, 2);
+  assert.deepEqual([...overlay.children].map((node) => node.textContent).sort(), ["80% Human", "91% AI"]);
+  paintLikely(document, passages, [
+    { kind: "unavailable" },
+    { kind: "score", ai: 0.91 },
+  ]);
+  assert.equal(document.getElementById("ai-lens-overlay").children.length, 1);
+});
+
 test("chips stay on one line and do not cover the chip above", () => {
   const dom = new JSDOM("<!doctype html><body><article><p></p><p></p><p></p></article></body>");
   const document = dom.window.document;
@@ -390,6 +412,9 @@ test("the page badge is the length-weighted average score", () => {
   assert.equal(note, document.getElementById("ai-lens-badge"));
   assert.equal(note.textContent, "not enough to score");
   assert.equal(note.classList.contains("grey"), true);
+  paintBadge(document, { percent: 25, scoredCount: 2, limited: true });
+  assert.equal(document.getElementById("ai-lens-badge").textContent, "75% Human");
+  assert.match(document.getElementById("ai-lens-badge").title, /rate limit/);
   paintBadge(document, { percent: null, reason: "rate limit" });
   assert.equal(document.getElementById("ai-lens-badge").textContent, "rate limit");
   assert.equal(document.getElementById("ai-lens-badge").classList.contains("grey"), true);

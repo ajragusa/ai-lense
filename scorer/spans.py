@@ -9,6 +9,7 @@ _DROP_KEYS = {
     "content",
     "passage",
     "prompt",
+    "headers",
     "text",
     "texts",
     "token",
@@ -25,7 +26,7 @@ def _set(current, key, value):
     if current is None or key in _DROP_KEYS or value is None:
         return
     if isinstance(value, str):
-        if len(value) > _MAX_STRING:
+        if len(value) > _MAX_STRING or "Bearer " in value:
             return
     elif not isinstance(value, (bool, int, float)):
         return

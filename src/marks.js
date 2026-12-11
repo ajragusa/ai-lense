@@ -321,6 +321,7 @@
       if (!node) return;
       const result = results[index];
       if (!result || result.kind !== "score") {
+        if (result && result.reason === "rate limit" && registry.marks.has(node)) return;
         dropNode(document, node);
         return;
       }
@@ -387,7 +388,7 @@
       badge.className = "ai-lens-badge " + shareBand(share.percent);
       badge.textContent = scoreLabel(share.percent, share.confidence != null ? share.confidence : resultConfidence(share), share.verdict);
       const scored = share.scoredCount || 0;
-      badge.title = scored + " scored passage" + (scored === 1 ? "" : "s");
+      badge.title = scored + " scored passage" + (scored === 1 ? "" : "s") + (share.limited ? ", rate limit" : "");
     }
     if (!badge.parentElement) document.body.appendChild(badge);
     return badge;
