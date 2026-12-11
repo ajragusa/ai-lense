@@ -126,6 +126,25 @@ test("a Smaug reply keeps its ai and its confidence", () => {
   assert.equal(stripped.verdict, "Human");
   assert.equal(Object.hasOwn(stripped, "confidence"), false);
   assert.equal(stripped.ai, 0);
+  const onSegment = interpret(200, JSON.stringify({
+    ai: 0,
+    verdict: "Human",
+    segments: [{ label: "human", start: 0, end: 80, confidence: 0.91 }],
+  }));
+  assert.equal(onSegment.verdict, "Human");
+  assert.ok(Math.abs(onSegment.confidence - 0.91) < 1e-12);
+  const offsets = interpret(200, JSON.stringify({
+    ai: 0,
+    verdict: "Human",
+    segments: [{ label: "human", char_start: 0, char_end: 40, confidence: 0.88 }],
+  }));
+  assert.ok(Math.abs(offsets.confidence - 0.88) < 1e-12);
+  const bare = interpret(200, JSON.stringify({
+    ai: 0,
+    verdict: "Human",
+    segments: [{ label: "human", confidence: 0.937 }],
+  }));
+  assert.ok(Math.abs(bare.confidence - 0.937) < 1e-12);
 });
 
 test("a body with only the short-passage reason has no ai", () => {

@@ -139,11 +139,11 @@ test("a Smaug chip names the lean and the confidence", () => {
   assert.equal(overlay.children[2].textContent, "AI Generated 99% confidence");
   assert.equal(overlay.children[2].classList.contains("red"), true);
   const held = paintLikely(document, passages, [
-    { kind: "score", ai: 0, verdict: "Human" },
+    { kind: "score", ai: 0, verdict: "Human", segments: [{ label: "human", start: 0, end: 40, confidence: 0.91 }] },
     { kind: "score", ai: 0, confidence: 0.937, verdict: "Human" },
     { kind: "score", ai: 1, confidence: 0.97, verdict: "AI" },
   ]);
-  assert.equal(held.children[0].textContent, "Human Written");
+  assert.equal(held.children[0].textContent, "Human Written 91% confidence");
   assert.equal(held.children[0].classList.contains("green"), true);
   assert.equal(held.children[1].textContent, "Human Written 94% confidence");
   assert.equal(held.children[2].textContent, "AI Generated 97% confidence");
@@ -312,6 +312,16 @@ test("the page badge is the length-weighted average score", () => {
   assert.equal(Object.hasOwn(rewritten, "confidence"), false);
   assert.equal(rewritten.verdict, "Human");
   assert.equal(scoreLabel(0, null, "Human"), "Human Written");
+  const kept = pageShare(
+    [{ text: humanBlock }, { text: humanBlock }],
+    [
+      { kind: "score", ai: 0, verdict: "Human", segments: [{ label: "human", confidence: 0.91 }] },
+      { kind: "score", ai: 0, verdict: "Human", segments: [{ label: "human", confidence: 0.93 }] },
+    ]
+  );
+  assert.equal(kept.percent, 0);
+  assert.ok(Math.abs(kept.confidence - 0.92) < 1e-12);
+  assert.equal(scoreLabel(kept.percent, kept.confidence, kept.verdict), "Human Written 92% confidence");
   assert.equal(scoreLabel(0, 0.937, "Human"), "Human Written 94% confidence");
   const mostlyHuman = pageShare(
     [{ text: "h".repeat(10000) }, { text: "a".repeat(40) }],

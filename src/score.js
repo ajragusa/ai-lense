@@ -75,25 +75,41 @@ function smaugShape(payload) {
   return segments.some((segment) => segment && typeof segment.label === "string");
 }
 
+function unitConfidence(raw) {
+  const number = asNumber(raw);
+  if (!Number.isFinite(number)) return null;
+  if (number >= 0 && number <= 1) return number;
+  if (number > 1 && number <= 100) return number / 100;
+  return null;
+}
+
 function smaugConfidence(payload) {
   if (!smaugShape(payload)) return null;
-  const direct = asNumber(payload.confidence);
-  if (Number.isFinite(direct) && direct >= 0 && direct <= 1) return direct;
+  const direct = unitConfidence(payload.confidence);
+  if (direct != null) return direct;
   const segments = Array.isArray(payload.segments) ? payload.segments : [];
   let weighted = 0;
   let total = 0;
+  let plain = 0;
+  let count = 0;
   for (const segment of segments) {
     if (!segment || typeof segment !== "object") continue;
-    const confidence = asNumber(segment.confidence);
-    const start = asNumber(segment.start);
-    const end = asNumber(segment.end);
-    if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) continue;
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
-    weighted += (end - start) * confidence;
-    total += end - start;
+    const confidence = unitConfidence(segment.confidence);
+    if (confidence == null) continue;
+    const start = asNumber(segment.start != null ? segment.start : segment.char_start);
+    const end = asNumber(segment.end != null ? segment.end : segment.char_end);
+    if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+      const span = end - start;
+      weighted += span * confidence;
+      total += span;
+    } else {
+      plain += confidence;
+      count += 1;
+    }
   }
-  if (total === 0) return null;
-  return weighted / total;
+  if (total > 0) return weighted / total;
+  if (count > 0) return plain / count;
+  return null;
 }
 
 function withSmaug(record, payload) {
