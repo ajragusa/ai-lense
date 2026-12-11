@@ -52,7 +52,7 @@ Four kinds of model work. The first is any chat model you already host. The othe
 | A GGUF causal language model | **Custom Scorer** | Fast-DetectGPT curvature of that model's token probabilities |
 | [mesmertech/mesmer-ai-detector-4b](https://huggingface.co/mesmertech/mesmer-ai-detector-4b) | **Custom Scorer** | The Mesmer document head. `ai` is `1 - p(human)`. Weights are CC BY-NC-SA 4.0 |
 | [abacusai/Smaug-AI-Text-Detector-E4B](https://huggingface.co/abacusai/Smaug-AI-Text-Detector-E4B) | **Custom Scorer** | Sentence labels rolled into one passage score. Weights are Apache License 2.0 |
-| ProseGuard-ML (bundled WASM, 679 KiB) | **ProseGuard (local)** | Scored in the service worker by the vendored engine. No server, no endpoint. MIT License (see NOTICE) |
+| [ElderRyan/proseguard](https://huggingface.co/ElderRyan/proseguard) (ProseGuard-ML WASM, 679 KiB) | **ProseGuard (local)** | Scored in the service worker by the vendored engine. No server, no endpoint. MIT License (see NOTICE) |
 
 One scorer process loads one of those three detectors. Restart it to switch. The extension can keep a chat URL and a scorer URL at the same time.
 
@@ -103,7 +103,7 @@ words) can still be flagged as AI at high confidence, while longer passages do
 much better. It also missed some AI-written passages that larger detectors
 catch (vendor OOD-2026: ROC-AUC 0.864, TPR@1%FPR 39.3%). Treat the local mode
 as a fast, private first pass — the server modes remain the stronger detectors.
-Engine by Ryan Kung / RIST; see [NOTICE](NOTICE).
+Engine by Ryan Kung / RIST, from [ElderRyan/proseguard](https://huggingface.co/ElderRyan/proseguard); see [NOTICE](NOTICE).
 
 ## Develop
 
@@ -129,4 +129,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). [docs/plan.md](docs/plan.md) is the hist
 
 MIT License. Copyright Andrew Ragusa 2027.
 
-The source is MIT. The weights are not in this repository, and their licenses are not MIT. Mesmer 4B is CC BY-NC-SA 4.0. Smaug-AI-Text-Detector-E4B is Apache License 2.0. See [NOTICE](NOTICE).
+The source is MIT. Mesmer 4B and Smaug weights are not in this repository. Mesmer 4B is CC BY-NC-SA 4.0. Smaug-AI-Text-Detector-E4B is Apache License 2.0. The bundled ProseGuard-ML WASM is MIT, from [ElderRyan/proseguard](https://huggingface.co/ElderRyan/proseguard). See [NOTICE](NOTICE).
