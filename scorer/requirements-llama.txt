@@ -1,0 +1,3 @@
+# GGUF / Fast-DetectGPT curvature only. Install scorer/requirements.txt first.
+# A CUDA or Metal build is a separate wheel. See docs/deployment.md.
+llama-cpp-python

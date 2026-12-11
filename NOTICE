@@ -1,0 +1,16 @@
+AI Lens
+Copyright Andrew Ragusa 2027
+
+This project is released under the MIT License. See LICENSE.
+
+The source in this repository does not include model weights.
+
+- A GGUF you point MODEL_PATH at is covered by that file's own license.
+- mesmertech/mesmer-ai-detector-4b, including mesmer_detector.py, is
+  CC BY-NC-SA 4.0. That license is non-commercial, requires attribution,
+  and is share-alike. It is not the MIT License.
+- abacusai/Smaug-AI-Text-Detector-E4B is Apache License 2.0. Loading it
+  runs the Python files published with that checkpoint (trust_remote_code).
+
+Those terms apply to the weights and to the remote model code. They do not
+replace the MIT License on the files in this repository.

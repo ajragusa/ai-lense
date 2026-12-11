@@ -102,15 +102,15 @@
       box-shadow: 0 1px 2px rgba(28, 25, 21, 0.08);
     }
     .mode-row input:focus-visible + span { outline: 2px solid var(--teal); outline-offset: 2px; }
-    #mode-help { margin: 8px 2px 0; color: var(--muted); font-size: 12px; }
-    details.trace {
+    #mode-help { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
+    details.advanced {
       margin-top: 10px;
       padding: 8px 12px;
       background: var(--card);
       border: 1px solid var(--line);
       border-radius: 12px;
     }
-    details.trace summary {
+    details.advanced summary {
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -118,8 +118,8 @@
       cursor: pointer;
       list-style: none;
     }
-    details.trace summary::-webkit-details-marker { display: none; }
-    details.trace summary::after {
+    details.advanced summary::-webkit-details-marker { display: none; }
+    details.advanced summary::after {
       content: "";
       width: 7px;
       height: 7px;
@@ -129,7 +129,7 @@
       flex: none;
       margin-top: -4px;
     }
-    details.trace[open] summary::after {
+    details.advanced[open] summary::after {
       transform: rotate(-135deg);
       margin-top: 4px;
     }
@@ -271,7 +271,6 @@
         <label><input type="radio" name="mode" value="scorer"><span>Custom Scorer</span></label>
       </div>
     </fieldset>
-    <p id="mode-help">A page goes out as one chat prompt. The reply is {"scores":[...]}, one number per passage. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL.</p>
     <label class="field" for="endpoint">URL</label>
     <input id="endpoint" type="url" placeholder="http://127.0.0.1:8080/v1/chat/completions" autocomplete="off">
     <div id="model-row">
@@ -280,12 +279,13 @@
     </div>
     <label class="field" for="token">Bearer token</label>
     <input id="token" type="password" autocomplete="off" placeholder="Optional">
-    <details id="trace-panel" class="trace">
+    <details id="advanced-panel" class="advanced">
       <summary>
-        <span class="pref-title">Trace collector</span>
+        <span class="pref-title">Advanced</span>
       </summary>
-      <p id="otel-hint">Optional timing spans. Passage text and the token stay out.</p>
-      <label class="field" for="otel-endpoint">URL</label>
+      <p id="mode-help">A page goes out as one chat prompt. The reply is {"scores":[...]}, one number per passage. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL.</p>
+      <p id="otel-hint">Trace collector. Optional timing spans. Passage text and the token stay out.</p>
+      <label class="field" for="otel-endpoint">Trace collector</label>
       <input id="otel-endpoint" type="url" placeholder="http://127.0.0.1:4318" autocomplete="off">
       <label class="field" for="otel-headers">Headers</label>
       <input id="otel-headers" type="password" autocomplete="off" placeholder="Optional, key=value">
@@ -316,17 +316,19 @@
       <li><i class="swatch red"></i><div><b>70% AI</b><span>70% and above. The chip shows that share.</span></div></li>
     </ul>
     <p>The corner badge uses the same words for the length-weighted average. A passage with no score stays out of that average and stays unmarked. When the page does not have enough text to score, the badge stays and reads not enough to score.</p>
+    <p>A Smaug score names the label and the model's confidence. A human passage reads Human Written 92% confidence. An AI passage reads AI Generated 99% confidence. An assisted passage reads AI Assisted 90% confidence. The badge uses those words when the page leans one way. A mixed page keeps the share, so 25% AI still reads 75% Human.</p>
     <h3>Controls</h3>
     <p>Manual is the default. Nothing on the page is sent until you press Score this page.</p>
     <p>Automatic scores a visible page, including passages that show up later. A hidden tab waits until you open it. The same passage text is not sent twice. A tab sends at most 48 passages a minute, and the extension sends at most 120 a minute across every tab. Past that, the extra passages stay unmarked and the page reads rate limit.</p>
     <p>Off clears the marks and sends nothing. Score this page does nothing while AI Lens is off. The URL and token stay saved.</p>
-    <p>Trace collector is an OpenTelemetry URL, such as http://127.0.0.1:4318. A scan then exports timing spans for the page and the score request. Leave it empty to keep that export off. Collector headers use the form key=value and go only to that URL. Passage text and the token are not included.</p>
+    <p>Advanced holds the mode note and the trace collector. The collector is an OpenTelemetry URL, such as http://127.0.0.1:4318. A scan then exports timing spans for the page and the score request. Leave it empty to keep that export off. Collector headers use the form key=value and go only to that URL. Passage text and the token are not included.</p>
     <h3>Your LLM</h3>
     <p>Set a chat-completions URL. Fill in Model only when the server requires a name. A page goes out as one chat prompt. The reply is {"scores":[...]}, one number per passage, in the same order. Use this with llama.cpp, Ollama, or any OpenAI-compatible URL.</p>
     <h3>Custom Scorer</h3>
-    <p>Set the URL of a program you run. There is no model field. Each passage is sent as {"text": "..."} and the program returns the number. Use this when the score comes from token probabilities or a classifier, which a chat call does not return.</p>
+    <p>Set the URL of a program you run. There is no model field. A page goes out as one list of passages. The reply is an array, one result per passage. A single passage is sent as {"text": "..."} when that array is missing. Use this when the score comes from token probabilities or a classifier, which a chat call does not return.</p>
     <h3>Token</h3>
     <p>The token goes out only as an Authorization: Bearer header. The page does not receive it. Each mode keeps its own URL, model, and token.</p>
+    <p>Copyright Andrew Ragusa 2027. MIT License.</p>
   </section>
   <script src="score.js"></script>
   <script src="marks.js"></script>

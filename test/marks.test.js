@@ -122,6 +122,24 @@ test("chips stay on one line and do not cover the chip above", () => {
   assert.match(css, /\.ai-lens-mark\.yellow::before[\s\S]*rotate\(45deg\)/);
 });
 
+test("a Smaug chip names the lean and the confidence", () => {
+  const dom = new JSDOM("<!doctype html><body><article><p></p><p></p><p></p></article></body>");
+  const document = dom.window.document;
+  const nodes = [...document.querySelectorAll("p")];
+  const passages = nodes.map((node, index) => ({ id: "p" + index, text: "passage " + index, node }));
+  const overlay = paintLikely(document, passages, [
+    { kind: "score", ai: 0, confidence: 0.92, verdict: "Human" },
+    { kind: "score", ai: 0.6, confidence: 0.9, verdict: "Mixed" },
+    { kind: "score", ai: 1, confidence: 0.986, verdict: "AI" },
+  ]);
+  assert.equal(overlay.children[0].textContent, "Human Written 92% confidence");
+  assert.equal(overlay.children[0].classList.contains("green"), true);
+  assert.equal(overlay.children[1].textContent, "AI Assisted 90% confidence");
+  assert.equal(overlay.children[1].classList.contains("yellow"), true);
+  assert.equal(overlay.children[2].textContent, "AI Generated 99% confidence");
+  assert.equal(overlay.children[2].classList.contains("red"), true);
+});
+
 test("every numeric score is chipped and highlighted in its band", () => {
   const dom = new JSDOM("<!doctype html><body><article><p></p><p></p><p></p><p></p><p></p><p></p></article></body>");
   const document = dom.window.document;
@@ -253,14 +271,44 @@ test("the page badge is the length-weighted average score", () => {
   assert.equal(partial.reason, undefined);
   assert.equal(partial.scoredCount, 2);
   assert.equal(partial.totalCount, 3);
+  const humanBlock = "h".repeat(100);
+  const machineBlock = "a".repeat(100);
+  const uniform = pageShare(
+    [{ text: humanBlock }, { text: humanBlock }],
+    [
+      { kind: "score", ai: 0, confidence: 0.9 },
+      { kind: "score", ai: 0, confidence: 0.8 },
+    ]
+  );
+  assert.equal(uniform.percent, 0);
+  assert.ok(Math.abs(uniform.confidence - 0.85) < 1e-12);
+  const mixed = pageShare(
+    [{ text: humanBlock }, { text: machineBlock }],
+    [
+      { kind: "score", ai: 0, confidence: 0.9 },
+      { kind: "score", ai: 1, confidence: 0.99 },
+    ]
+  );
+  assert.equal(mixed.percent, 50);
+  assert.equal(Object.hasOwn(mixed, "confidence"), false);
   assert.equal(scoreLabel(25), "75% Human");
   assert.equal(scoreLabel(28), "72% Human");
   assert.equal(scoreLabel(50), "50% Human");
   assert.equal(scoreLabel(51), "AI Assisted");
   assert.equal(scoreLabel(70), "70% AI");
+  assert.equal(scoreLabel(0, 0.92), "Human Written 92% confidence");
+  assert.equal(scoreLabel(100, 0.986), "AI Generated 99% confidence");
+  assert.equal(scoreLabel(60, 0.9), "AI Assisted 90% confidence");
   assert.equal(badgeView(null).text, "");
   assert.equal(badgeView(0).text, "100%");
   assert.equal(badgeView(0).label, "100% Human");
+  assert.equal(badgeView(0, 0.92).text, "92%");
+  assert.equal(badgeView(0, 0.92).label, "Human Written 92% confidence");
+  assert.equal(badgeView(0, 0.92).color, "#1e7a3a");
+  assert.equal(badgeView(100, 0.986).text, "99%");
+  assert.equal(badgeView(100, 0.986).label, "AI Generated 99% confidence");
+  assert.equal(badgeView(60, 0.9).text, "AI");
+  assert.equal(badgeView(60, 0.9).label, "AI Assisted 90% confidence");
   assert.equal(badgeView(0).color, "#1e7a3a");
   assert.equal(badgeView(39).color, "#1e7a3a");
   assert.equal(badgeView(50).color, "#1e7a3a");
@@ -284,6 +332,12 @@ test("the page badge is the length-weighted average score", () => {
   paintBadge(document, { percent: 10, likelyCount: 0, scoredCount: 2 });
   assert.equal(document.getElementById("ai-lens-badge").classList.contains("green"), true);
   assert.equal(document.getElementById("ai-lens-badge").textContent, "90% Human");
+  paintBadge(document, { percent: 0, confidence: 0.92, scoredCount: 2 });
+  assert.equal(document.getElementById("ai-lens-badge").textContent, "Human Written 92% confidence");
+  assert.equal(document.getElementById("ai-lens-badge").classList.contains("green"), true);
+  paintBadge(document, { percent: 100, confidence: 0.986, scoredCount: 1 });
+  assert.equal(document.getElementById("ai-lens-badge").textContent, "AI Generated 99% confidence");
+  assert.equal(document.getElementById("ai-lens-badge").classList.contains("red"), true);
   const waiting = paintSpinner(document);
   assert.equal(waiting.classList.contains("ai-lens-waiting"), true);
   assert.equal(waiting.querySelector(".ai-lens-spinner").className, "ai-lens-spinner");

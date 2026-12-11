@@ -74,7 +74,7 @@ test("a chat reply can score every passage in one list", () => {
   assert.equal(interpretList(500, "", 2), null);
 });
 
-test("a Smaug reply keeps its ai and ignores the verdict fields", () => {
+test("a Smaug reply keeps its ai and its confidence", () => {
   const body = JSON.stringify({
     ai: 0.6,
     raw: 0,
@@ -85,6 +85,28 @@ test("a Smaug reply keeps its ai and ignores the verdict fields", () => {
   const result = interpret(200, body);
   assert.equal(result.kind, "score");
   assert.equal(result.ai, 0.6);
+  assert.equal(result.verdict, "Mixed");
+  assert.equal(result.confidence, 0.9);
+  const stated = interpret(200, JSON.stringify({
+    ai: 0,
+    verdict: "Human",
+    confidence: 0.92,
+    segments: [{ label: "human", start: 0, end: 10, confidence: 0.2 }],
+  }));
+  assert.equal(stated.confidence, 0.92);
+  assert.equal(stated.verdict, "Human");
+  const weighted = interpret(200, JSON.stringify({
+    ai: 1,
+    verdict: "AI",
+    segments: [
+      { label: "human", start: 0, end: 10, confidence: 0.4 },
+      { label: "ai_generated", start: 10, end: 90, confidence: 0.95 },
+    ],
+  }));
+  assert.ok(Math.abs(weighted.confidence - (80 / 90)) < 1e-12);
+  const plain = interpret(200, JSON.stringify({ ai: 0, raw: -1.2 }));
+  assert.equal(Object.hasOwn(plain, "confidence"), false);
+  assert.equal(Object.hasOwn(plain, "verdict"), false);
 });
 
 test("a body with only the short-passage reason has no ai", () => {

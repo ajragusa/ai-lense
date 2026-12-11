@@ -54,6 +54,37 @@ function scoreItem(item) {
   return { kind: "unavailable", reason: "no ai probability in 0..1" };
 }
 
+function smaugConfidence(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  const verdict = payload.verdict;
+  if (verdict !== "Human" && verdict !== "Mixed" && verdict !== "AI") return null;
+  const direct = asNumber(payload.confidence);
+  if (Number.isFinite(direct) && direct >= 0 && direct <= 1) return direct;
+  const segments = Array.isArray(payload.segments) ? payload.segments : [];
+  let weighted = 0;
+  let total = 0;
+  for (const segment of segments) {
+    if (!segment || typeof segment !== "object") continue;
+    const confidence = asNumber(segment.confidence);
+    const start = segment.start;
+    const end = segment.end;
+    if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) continue;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || end <= start) continue;
+    weighted += (end - start) * confidence;
+    total += end - start;
+  }
+  if (total === 0) return null;
+  return weighted / total;
+}
+
+function withSmaug(record, payload) {
+  const confidence = smaugConfidence(payload);
+  if (confidence == null) return record;
+  record.verdict = payload.verdict;
+  record.confidence = confidence;
+  return record;
+}
+
 function interpretList(httpStatus, bodyText, count) {
   if (!Number.isInteger(count) || count < 1) return null;
   if (httpStatus < 200 || httpStatus >= 300) return null;
@@ -104,7 +135,7 @@ function interpret(httpStatus, bodyText) {
   const raw = readProbability(payload);
   const ai = asNumber(raw);
   if (Number.isFinite(ai) && ai >= 0 && ai <= 1) {
-    return { kind: "score", ai };
+    return withSmaug({ kind: "score", ai }, payload);
   }
   if (raw === undefined && payload && payload.reason === "not enough to score") {
     return { kind: "reason", reason: "not enough to score" };
