@@ -3,7 +3,8 @@ Copyright Andrew Ragusa 2027
 
 This project is released under the MIT License. See LICENSE.
 
-The source in this repository does not include model weights.
+The source in this repository does not include GGUF, Mesmer, or Smaug
+weights. The ProseGuard-ML WebAssembly binary is embedded; see below.
 
 - A GGUF you point MODEL_PATH at is covered by that file's own license.
 - mesmertech/mesmer-ai-detector-4b, including mesmer_detector.py, is
@@ -24,3 +25,11 @@ Vendored third-party component:
   The loader file is parsed on every service-worker wake (it is in the
   importScripts list), but the engine is only initialized and run when the
   ProseGuard (local) popup mode is selected.
+  Upstream: https://huggingface.co/ElderRyan/proseguard at commit
+  e2a03bdafc19eb97915b8e9f07fb3e1d23183bdf (2026-12-04). The embedded
+  binary matches ml/prose_guard_wasm.wasm byte for byte, SHA-256
+  60f4bd7ec5abba758146eba58c6a30faf1cb1d4cc489edda26fb4b01addc0a83.
+  Upstream ml/LICENSE is the MIT License, Copyright (c) 2026 Ryan Kung,
+  Ryan Institute of Science and Technology (rist.edu.rs), and covers the
+  software, the model weights, and the documentation. The copy in this
+  repository is proseguard-ML-LICENSE.txt.
