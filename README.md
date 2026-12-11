@@ -16,7 +16,7 @@ The extension is loaded unpacked. It is not a Chrome Web Store listing.
 2. Turn on Developer mode.
 3. Choose **Load unpacked** and select this directory.
 4. Open the AI Lens popup.
-5. Choose **Your LLM** or **Custom Scorer**.
+5. Choose **Your LLM**, **Custom Scorer**, or **ProseGuard (local)**.
 6. Leave **When to score** on **Manual**, which is the default, and press **Score this page** on an http or https tab. Choose **Automatic** only when a visible page should be scored on its own. **Off** sends nothing.
 
 Permissions in `manifest.json` are `storage`, `activeTab`, and `scripting`, plus host access to `http://*/*` and `https://*/*`. The content script is registered for those pages. **Manual** sends a page only when you press **Score this page**. **Automatic**, once a URL is saved, scores a visible page, including passages that show up later. **Off** clears the marks and sends nothing. The saved URL and token stay. A tab sends at most 48 passages a minute, and the extension sends at most 120 a minute across every tab. Past that, those passages stay unmarked and the popup reads rate limit.
@@ -52,6 +52,7 @@ Four kinds of model work. The first is any chat model you already host. The othe
 | A GGUF causal language model | **Custom Scorer** | Fast-DetectGPT curvature of that model's token probabilities |
 | [mesmertech/mesmer-ai-detector-4b](https://huggingface.co/mesmertech/mesmer-ai-detector-4b) | **Custom Scorer** | The Mesmer document head. `ai` is `1 - p(human)`. Weights are CC BY-NC-SA 4.0 |
 | [abacusai/Smaug-AI-Text-Detector-E4B](https://huggingface.co/abacusai/Smaug-AI-Text-Detector-E4B) | **Custom Scorer** | Sentence labels rolled into one passage score. Weights are Apache License 2.0 |
+| ProseGuard-ML (bundled WASM, 679 KiB) | **ProseGuard (local)** | Scored in the service worker by the vendored engine. No server, no endpoint. MIT License (see NOTICE) |
 
 One scorer process loads one of those three detectors. Restart it to switch. The extension can keep a chat URL and a scorer URL at the same time.
 
@@ -77,6 +78,31 @@ One passage sends `{ "text": "<passage>" }`. A page sends `{ "texts": ["<passage
 Each mode keeps its own URL, model, and token. Switching modes does not clear the other mode. An endpoint saved by an older build loads into **Your LLM**.
 
 The program in this repository is [`scorer/`](scorer/). How to run it, put HTTPS in front of it, and choose a model is in **[docs/deployment.md](docs/deployment.md)**.
+
+## ProseGuard (local)
+
+**ProseGuard (local)** needs no URL and no token. Passages are analyzed in the
+service worker by the bundled ProseGuard-ML WebAssembly engine
+(`src/proseguard-wasm-loader.js`; its loader verifies the embedded binary's
+SHA-256 where WebCrypto is available, as it is in a service worker) and never
+leave the browser. The one network path that remains is the same optional
+Advanced trace collector as in the other modes: off by default, timing spans
+only, no passage text. The manifest therefore allows `'wasm-unsafe-eval'` in the
+extension-page CSP — without it Chrome refuses to instantiate WASM.
+
+Two local presets mirror the engine's own calibration (popup **Genre** and
+**Sensitivity**): genre is a domain prior (general essays, academic, news,
+marketing/SEO/social) and sensitivity trades false alarms against recall
+(Conservative / Balanced / Strict audit). Very short passages (under 30 words)
+stay unmarked rather than guessed, and a failed engine reads `unavailable`,
+never a human score of 0.
+
+Limits, honestly: ProseGuard-ML is a sub-megabyte statistical engine. On
+held-out samples we ran it was excellent at not flagging human text but missed
+some AI-written passages that larger detectors catch (vendor OOD-2026:
+ROC-AUC 0.864, TPR@1%FPR 39.3%). Treat the local mode as a fast, private first
+pass — the server modes remain the stronger detectors. Engine by Ryan Kung /
+RIST; see [NOTICE](NOTICE).
 
 ## Develop
 

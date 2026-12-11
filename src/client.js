@@ -8,6 +8,13 @@
     root.AILens = Object.assign(root.AILens || {}, api);
   }
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  function pgLocal() {
+    try {
+      if (typeof module === "object" && module.exports) return require("./proseguard.js");
+    } catch (error) {}
+    return globalThis.ProseGuardLens || null;
+  }
+
   function parts() {
     if (typeof module === "object" && module.exports) {
       return {
@@ -162,7 +169,24 @@
     }
   }
 
-  async function scoreText(endpoint, token, text, fetchImpl, model, mode, trace) {
+  async function scoreText(endpoint, token, text, fetchImpl, model, mode, trace, pgOptions) {
+    if (mode === "proseguard") {
+      const local = pgLocal();
+      const span = childSpan(trace, "proseguard.analyze", {
+        passage_count: 1,
+        mode: "proseguard",
+        genre: pgOptions && pgOptions.genreCode,
+        sensitivity: pgOptions && pgOptions.sensitivityCode,
+      });
+      let result;
+      try {
+        result = local ? await local.scoreText(text, pgOptions || {}) : { kind: "unavailable", reason: "proseguard unavailable" };
+      } catch (error) {
+        result = { kind: "unavailable", reason: "proseguard unavailable" };
+      }
+      endChild(trace, span, { result: result && result.kind ? result.kind : "unavailable" });
+      return result;
+    }
     const usedFetch = fetchImpl || fetch;
     const { interpret, buildScoreRequest } = parts();
     const span = childSpan(trace, "http.post", Object.assign({
@@ -192,8 +216,15 @@
     }
   }
 
-  async function scoreTexts(endpoint, token, texts, fetchImpl, model, mode, trace) {
+  async function scoreTexts(endpoint, token, texts, fetchImpl, model, mode, trace, pgOptions) {
     const list = Array.isArray(texts) ? texts : [];
+    if (mode === "proseguard") {
+      const results = [];
+      for (const text of list) {
+        results.push(await scoreText(endpoint, token, text, fetchImpl, model, mode, trace, pgOptions));
+      }
+      return results;
+    }
     if (mode === "scorer") {
       if (list.length === 0) return [];
       const bulk = await scoreScorerBulk(endpoint, token, list, fetchImpl, trace);

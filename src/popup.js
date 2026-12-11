@@ -23,6 +23,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   const LLM = "llm";
   const SCORER = "scorer";
+  const PG = "proseguard";
   const STORAGE_KEYS = [
     "mode",
     "endpoint",
@@ -33,12 +34,38 @@
     "llmToken",
     "scorerEndpoint",
     "scorerToken",
+    "pgGenre",
+    "pgSensitivity",
     "scanMode",
     "autoScan",
     "enabled",
     "otelEndpoint",
     "otelHeaders",
   ];
+
+  function pgLists() {
+    try {
+      if (typeof module === "object" && module.exports) return require("./proseguard.js");
+    } catch (error) {}
+    if (typeof globalThis !== "undefined" && globalThis.ProseGuardLens) {
+      return globalThis.ProseGuardLens;
+    }
+    return null;
+  }
+
+  function clampGenre(value) {
+    const loaded = pgLists();
+    if (loaded && typeof loaded.clampGenre === "function") return loaded.clampGenre(value);
+    const number = Number(value);
+    return Number.isInteger(number) && number >= 0 && number <= 3 ? number : 0;
+  }
+
+  function clampSensitivity(value) {
+    const loaded = pgLists();
+    if (loaded && typeof loaded.clampSensitivity === "function") return loaded.clampSensitivity(value);
+    const number = Number(value);
+    return Number.isInteger(number) && number >= 0 && number <= 2 ? number : 1;
+  }
 
   function chatPayload(text, model) {
     const payload = {
@@ -136,7 +163,7 @@
   function readSettings(stored) {
     const data = stored || {};
     const scanMode = scanModeOf(data);
-    const fields = data.mode === LLM || data.mode === SCORER
+    const fields = data.mode === LLM || data.mode === SCORER || data.mode === PG
       ? {
           mode: data.mode,
           llmEndpoint: data.llmEndpoint || "",
@@ -154,6 +181,8 @@
           scorerToken: "",
         };
     return Object.assign(fields, {
+      genreCode: clampGenre(data.pgGenre),
+      sensitivityCode: clampSensitivity(data.pgSensitivity),
       scanMode: scanMode,
       otelEndpoint: data.otelEndpoint || "",
       otelHeaders: data.otelHeaders || "",
@@ -163,25 +192,38 @@
   function autoEnabled(stored) {
     const settings = readSettings(stored);
     if (settings.scanMode !== "automatic") return false;
+    if (settings.mode === PG) return true;
     const endpoint = activeFields(settings).endpoint;
     return Boolean(String(endpoint || "").trim());
   }
 
   function activeFields(settings) {
+    const pgFields = {
+      genreCode: clampGenre(settings.genreCode),
+      sensitivityCode: clampSensitivity(settings.sensitivityCode),
+    };
+    if (settings.mode === PG) {
+      return Object.assign({
+        endpoint: "",
+        token: "",
+        model: "",
+        mode: PG,
+      }, pgFields);
+    }
     if (settings.mode === SCORER) {
-      return {
+      return Object.assign({
         endpoint: settings.scorerEndpoint,
         token: settings.scorerToken,
         model: "",
         mode: SCORER,
-      };
+      }, pgFields);
     }
-    return {
+    return Object.assign({
       endpoint: settings.llmEndpoint,
       token: settings.llmToken,
       model: settings.llmModel,
       mode: LLM,
-    };
+    }, pgFields);
   }
 
   function toStored(settings) {
@@ -192,6 +234,8 @@
       llmToken: settings.llmToken,
       scorerEndpoint: settings.scorerEndpoint,
       scorerToken: settings.scorerToken,
+      pgGenre: clampGenre(settings.genreCode),
+      pgSensitivity: clampSensitivity(settings.sensitivityCode),
       scanMode: settings.scanMode,
       autoScan: settings.scanMode === "automatic",
       enabled: settings.scanMode !== "off",
@@ -202,6 +246,8 @@
 
   const LLM_HELP =
     'A page goes out as one chat prompt. The reply is {"scores":[...]}, one number per passage. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL.';
+  const PG_HELP =
+    "Scored locally with the bundled ProseGuard-ML WASM engine. No server and no endpoint: passage text never leaves this browser. Pick a genre preset and sensitivity.";
   const SCORER_HELP =
     "A page goes out as one list of passages. The reply is an array, one result per passage, and the passages are scored together.";
   const PASSAGE_LIMIT = (function () {
@@ -282,6 +328,10 @@
     const modelInput = document.getElementById("model");
     const resultNode = document.getElementById("result");
     const modelRow = document.getElementById("model-row");
+    const endpointFields = document.getElementById("endpoint-fields");
+    const pgFields = document.getElementById("pg-fields");
+    const genreSelect = document.getElementById("pg-genre");
+    const sensitivitySelect = document.getElementById("pg-sensitivity");
     const helpNode = document.getElementById("mode-help");
     const scanHelp = document.getElementById("scan-help");
     const tagline = document.getElementById("tagline");
@@ -305,11 +355,17 @@
       const active = activeFields(settings);
       const scanMode = settings.scanMode === "off" || settings.scanMode === "automatic" ? settings.scanMode : "manual";
       settings.scanMode = scanMode;
-      if (endpointInput) endpointInput.value = active.endpoint;
-      if (tokenInput) tokenInput.value = active.token;
-      if (modelInput) modelInput.value = active.model;
-      if (modelRow) modelRow.hidden = settings.mode === SCORER;
-      if (helpNode) helpNode.textContent = settings.mode === SCORER ? SCORER_HELP : LLM_HELP;
+      if (settings.mode !== PG) {
+        if (endpointInput) endpointInput.value = active.endpoint;
+        if (tokenInput) tokenInput.value = active.token;
+        if (modelInput) modelInput.value = active.model;
+      }
+      if (modelRow) modelRow.hidden = settings.mode !== LLM;
+      if (endpointFields) endpointFields.hidden = settings.mode === PG;
+      if (pgFields) pgFields.hidden = settings.mode !== PG;
+      if (genreSelect) genreSelect.value = String(clampGenre(settings.genreCode));
+      if (sensitivitySelect) sensitivitySelect.value = String(clampSensitivity(settings.sensitivityCode));
+      if (helpNode) helpNode.textContent = settings.mode === PG ? PG_HELP : settings.mode === SCORER ? SCORER_HELP : LLM_HELP;
       if (scanHelp) scanHelp.textContent = SCAN_HELP[scanMode];
       if (tagline) tagline.textContent = TAGLINE[scanMode];
       if (offNote) offNote.hidden = scanMode !== "off";
@@ -327,7 +383,10 @@
     }
 
     function capture() {
+      if (genreSelect) settings.genreCode = clampGenre(genreSelect.value);
+      if (sensitivitySelect) settings.sensitivityCode = clampSensitivity(sensitivitySelect.value);
       captureTrace();
+      if (settings.mode === PG) return;
       if (settings.mode === SCORER) {
         settings.scorerEndpoint = endpointInput.value.trim();
         settings.scorerToken = tokenInput.value;
@@ -366,7 +425,7 @@
       radio.addEventListener("change", () => {
         if (!radio.checked) return;
         capture();
-        settings.mode = radio.value === SCORER ? SCORER : LLM;
+        settings.mode = radio.value === SCORER ? SCORER : radio.value === PG ? PG : LLM;
         paint();
         chromeApi.storage.local.set(toStored(settings));
       });
@@ -382,6 +441,18 @@
       });
     });
 
+    if (genreSelect) {
+      genreSelect.addEventListener("change", () => {
+        settings.genreCode = clampGenre(genreSelect.value);
+        chromeApi.storage.local.set(toStored(settings));
+      });
+    }
+    if (sensitivitySelect) {
+      sensitivitySelect.addEventListener("change", () => {
+        settings.sensitivityCode = clampSensitivity(sensitivitySelect.value);
+        chromeApi.storage.local.set(toStored(settings));
+      });
+    }
     if (otelEndpointInput) otelEndpointInput.addEventListener("change", persistTrace);
     if (otelHeadersInput) otelHeadersInput.addEventListener("change", persistTrace);
 
@@ -429,6 +500,7 @@
     autoEnabled: autoEnabled,
     LLM_HELP: LLM_HELP,
     SCORER_HELP: SCORER_HELP,
+    PG_HELP: PG_HELP,
     SCAN_HELP: SCAN_HELP,
   };
 });

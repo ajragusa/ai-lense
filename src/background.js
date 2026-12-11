@@ -1,7 +1,7 @@
 "use strict";
 
 if (typeof importScripts === "function") {
-  importScripts("limit.js", "trace.js", "score.js", "popup.js", "client.js", "marks.js");
+  importScripts("limit.js", "trace.js", "score.js", "popup.js", "proseguard-wasm-loader.js", "proseguard.js", "client.js", "marks.js");
 }
 
 (function (root, factory) {
@@ -135,6 +135,8 @@ if (typeof importScripts === "function") {
     "llmToken",
     "scorerEndpoint",
     "scorerToken",
+    "pgGenre",
+    "pgSensitivity",
     "scanMode",
     "autoScan",
     "enabled",
@@ -210,7 +212,8 @@ if (typeof importScripts === "function") {
         fetchImpl,
         stored.model,
         stored.mode,
-        trace
+        trace,
+        { genreCode: stored.genreCode, sensitivityCode: stored.sensitivityCode }
       );
       finished = trace.finish({ mode: stored.mode, result: result && result.kind ? result.kind : "unavailable" });
       return { result: result, elapsedMs: performance.now() - started };
@@ -238,7 +241,8 @@ if (typeof importScripts === "function") {
         fetchImpl,
         stored.model,
         stored.mode,
-        trace
+        trace,
+        { genreCode: stored.genreCode, sensitivityCode: stored.sensitivityCode }
       );
       const api = traceApi();
       const kind = api && typeof api.resultKind === "function" ? api.resultKind(results) : "score";
