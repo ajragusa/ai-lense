@@ -177,7 +177,11 @@ class MesmerForward:
     """Mesmer-4B document head. One Detector batches every passage in a request."""
 
     def __init__(self, model, int8=False, device=None, tokens_per_batch=None):
-        from scorer.mesmer_speed import choose_mesmer_device, gpu_free_bytes, prepare_mesmer
+        from scorer.mesmer_speed import (
+            choose_mesmer_device,
+            gpu_free_bytes,
+            prepare_mesmer,
+        )
 
         detector_cls, normalize_text = _load_mesmer()
         free = gpu_free_bytes()
@@ -196,10 +200,18 @@ class MesmerForward:
         self.device = str(getattr(self.detector, "device", ""))
         self.kernels = str(getattr(self.detector, "kernels", ""))
         device_name = str(getattr(self.detector, "device", ""))
-        if device_name.startswith("cuda") and self.kernels != "fla" and not self.fast_delta:
-            logger.warning("mesmer CUDA is using the pure PyTorch kernels; install fla-core")
+        if (
+            device_name.startswith("cuda")
+            and self.kernels != "fla"
+            and not self.fast_delta
+        ):
+            logger.warning(
+                "mesmer CUDA is using the pure PyTorch kernels; install fla-core"
+            )
         self._normalize = normalize_text
-        self.model_name = os.path.basename(str(model).rstrip("/")) or "mesmer-ai-detector-4b"
+        self.model_name = (
+            os.path.basename(str(model).rstrip("/")) or "mesmer-ai-detector-4b"
+        )
         self.workers = 1
 
     def run(self, text):
@@ -240,7 +252,9 @@ class MesmerForward:
             with span("predict", passage_count=len(keep)):
                 probs = self.detector.predict([texts[index] for index in keep])
             for index, row in zip(keep, probs):
-                scored[index] = ForwardResult(counts[index], float(row[1]), ai=ai_from_mesmer(row))
+                scored[index] = ForwardResult(
+                    counts[index], float(row[1]), ai=ai_from_mesmer(row)
+                )
         for index, count in enumerate(counts):
             if scored[index] is None:
                 scored[index] = ForwardResult(count, 0.0)

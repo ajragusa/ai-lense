@@ -364,9 +364,10 @@
     <h3>Your LLM</h3>
     <p>Set a chat-completions URL. Fill in Model only when the server requires a name. A page goes out as one chat prompt. The reply is {"scores":[...]}, one number per passage, in the same order. Use this with llama.cpp, Ollama, or any OpenAI-compatible URL.</p>
     <h3>Custom Scorer</h3>
-    <p>Set the URL of a program you run. There is no model field. Each passage is sent as {"text": "..."} and the program returns the number. Use this when the score comes from token probabilities or a classifier, which a chat call does not return.</p>
+    <p>Set the URL of a program you run. There is no model field. A page goes out as one list of passages. The reply is an array, one result per passage. A single passage is sent as {"text": "..."} when that array is missing. Use this when the score comes from token probabilities or a classifier, which a chat call does not return.</p>
     <h3>Token</h3>
     <p>The token goes out only as an Authorization: Bearer header. The page does not receive it. Each mode keeps its own URL, model, and token.</p>
+    <p>Copyright Andrew Ragusa 2027. MIT License.</p>
   </section>
   <script src="score.js"></script>
   <script src="marks.js"></script>

@@ -2,3 +2,6 @@ node_modules/
 decisions.tsv
 __pycache__/
 *.pyc
+.audit/
+.venv/
+venv/

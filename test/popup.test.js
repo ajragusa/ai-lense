@@ -254,6 +254,8 @@ test("the popup explains itself and has no passage box", () => {
   assert.match(about.textContent, /Scan pages automatically/);
   assert.match(about.textContent, /Authorization: Bearer/);
   assert.match(about.textContent, /Custom Scorer/);
+  assert.match(about.textContent, /list of passages/);
+  assert.match(about.textContent, /Copyright Andrew Ragusa 2027/);
   document.getElementById("about-open").click();
   assert.equal(document.getElementById("panel").hidden, true);
   assert.equal(about.hidden, false);

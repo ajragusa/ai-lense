@@ -77,6 +77,14 @@ PASSAGE = (
 TOKEN = "secret-token"
 
 
+def require_torch(test):
+    try:
+        import torch
+    except ImportError:
+        test.skipTest("torch is not installed")
+    return torch
+
+
 class FixedForward:
     def __init__(self, token_count, raw=0.0, hold=None):
         self.token_count = token_count
@@ -208,7 +216,9 @@ class CurvatureTests(unittest.TestCase):
         )
         labels = [0, 3, 2]
         rows = [(matrix[index].tolist(), labels[index]) for index in range(len(labels))]
-        self.assertAlmostEqual(curvature_matrix(matrix, labels), curvature(rows), places=6)
+        self.assertAlmostEqual(
+            curvature_matrix(matrix, labels), curvature(rows), places=6
+        )
 
     def test_float32_matrix_matches_the_row_sum(self):
         import numpy as np
@@ -217,7 +227,9 @@ class CurvatureTests(unittest.TestCase):
         matrix = rng.normal(size=(8, 64)).astype(np.float32)
         labels = rng.integers(0, 64, size=8)
         rows = [(matrix[index].tolist(), int(labels[index])) for index in range(8)]
-        self.assertAlmostEqual(curvature_matrix(matrix, labels), curvature(rows), places=4)
+        self.assertAlmostEqual(
+            curvature_matrix(matrix, labels), curvature(rows), places=4
+        )
 
     def test_mesmer_score_is_one_minus_human(self):
         self.assertAlmostEqual(ai_from_mesmer([0.02, 0.97, 0.01]), 0.98)
@@ -438,7 +450,10 @@ class ForwardSpeedTests(unittest.TestCase):
         forward = OneModel()
         outcomes = _score_many(build_app(forward, TOKEN, "stub"), ["first", "second"])
         self.assertTrue(forward.saw_overlap)
-        self.assertEqual([item.token_count for item in outcomes], [MIN_SCORE_TOKENS, MIN_SCORE_TOKENS])
+        self.assertEqual(
+            [item.token_count for item in outcomes],
+            [MIN_SCORE_TOKENS, MIN_SCORE_TOKENS],
+        )
 
     def test_gpu_layers_follow_the_device(self):
         self.assertEqual(resolve_gpu_layers(None, False, True), 0)
@@ -501,7 +516,9 @@ class MesmerSpeedTests(unittest.TestCase):
         self.assertIsNone(detector.backbone.proj.scale)
         self.assertEqual(detector.backbone.proj.weight.dtype, torch.bfloat16)
         self.assertTrue(torch.equal(detector.backbone.proj.weight, expected))
-        self.assertTrue(torch.equal(detector.backbone.proj.weight, dequant_rows(weight, scale)))
+        self.assertTrue(
+            torch.equal(detector.backbone.proj.weight, dequant_rows(weight, scale))
+        )
         self.assertTrue(torch.equal(detector.backbone.kept.weight, torch.ones(4, 4)))
         self.assertEqual(detector.calls, [[WARMUP_TEXT]])
 
@@ -658,10 +675,10 @@ class MesmerSpeedTests(unittest.TestCase):
 
     def test_a_crowded_gpu_keeps_mesmer_on_cpu(self):
         self.assertEqual(choose_mesmer_device(None, None), None)
-        self.assertEqual(choose_mesmer_device(None, 12 * 1024 ** 3), None)
-        self.assertEqual(choose_mesmer_device(None, 1024 ** 3), "cpu")
-        self.assertEqual(choose_mesmer_device("cuda", 1024 ** 3), "cuda")
-        self.assertEqual(choose_mesmer_device("cpu", 12 * 1024 ** 3), "cpu")
+        self.assertEqual(choose_mesmer_device(None, 12 * 1024**3), None)
+        self.assertEqual(choose_mesmer_device(None, 1024**3), "cpu")
+        self.assertEqual(choose_mesmer_device("cuda", 1024**3), "cuda")
+        self.assertEqual(choose_mesmer_device("cpu", 12 * 1024**3), "cpu")
 
     def test_fp32_is_chosen_only_when_it_is_clearly_faster(self):
         self.assertTrue(prefer_fp32(1.6, 1.0))
@@ -675,9 +692,13 @@ class MesmerSpeedTests(unittest.TestCase):
         self.assertEqual(thread_candidates(8), [1, 2, 4, 8])
 
     def test_a_slower_extra_thread_count_is_dropped(self):
-        self.assertEqual(fastest_thread_count([(1, 0.28), (2, 0.14), (4, 0.08), (8, 2.1)]), 4)
+        self.assertEqual(
+            fastest_thread_count([(1, 0.28), (2, 0.14), (4, 0.08), (8, 2.1)]), 4
+        )
         self.assertEqual(fastest_thread_count([(1, 0.28), (2, 0.14), (4, 0.08)]), 4)
-        self.assertEqual(fastest_thread_count([(1, 0.20), (2, 0.10), (4, 0.08), (8, 0.04)]), 8)
+        self.assertEqual(
+            fastest_thread_count([(1, 0.20), (2, 0.10), (4, 0.08), (8, 0.04)]), 8
+        )
         self.assertEqual(fastest_thread_count([(4, 0.077), (8, 0.080)]), 8)
         self.assertEqual(fastest_thread_count([(1, 0.28)]), 1)
 
@@ -691,8 +712,14 @@ class MesmerSpeedTests(unittest.TestCase):
             self.skipTest("the 8-thread stall was measured on 4 cpus")
         four = measure_page_seconds(4)
         eight = measure_page_seconds(8)
-        self.assertEqual(fastest_thread_count([(1, four * 4), (4, four), (8, eight)]), 4)
-        self.assertGreater(eight, four * 2, "4 threads %.1f ms, 8 threads %.1f ms" % (four * 1000, eight * 1000))
+        self.assertEqual(
+            fastest_thread_count([(1, four * 4), (4, four), (8, eight)]), 4
+        )
+        self.assertGreater(
+            eight,
+            four * 2,
+            "4 threads %.1f ms, 8 threads %.1f ms" % (four * 1000, eight * 1000),
+        )
         configure_threads()
 
     def test_fp32_linear_matches_the_rounded_product(self):
@@ -708,7 +735,11 @@ class MesmerSpeedTests(unittest.TestCase):
                 self.scale = scale
 
             def forward(self, activations):
-                weight = self.weight if self.scale is None else dequant_rows(self.weight, self.scale)
+                weight = (
+                    self.weight
+                    if self.scale is None
+                    else dequant_rows(self.weight, self.scale)
+                )
                 return torch.nn.functional.linear(activations, weight)
 
         generator = torch.Generator().manual_seed(1)
@@ -717,7 +748,9 @@ class MesmerSpeedTests(unittest.TestCase):
         activations = torch.randn(2, 5, 4, dtype=torch.bfloat16, generator=generator)
         with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
             got = bf16(activations)
-        expect = torch.nn.functional.linear(activations.float(), bf16.weight.float()).to(torch.bfloat16)
+        expect = torch.nn.functional.linear(
+            activations.float(), bf16.weight.float()
+        ).to(torch.bfloat16)
         self.assertTrue(torch.equal(got, expect))
         self.assertEqual(bf16.weight.dtype, torch.bfloat16)
 
@@ -728,7 +761,9 @@ class MesmerSpeedTests(unittest.TestCase):
         with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
             got = int8(activations)
         decoded = dequant_rows(packed, scale)
-        expect = torch.nn.functional.linear(activations.float(), decoded.float()).to(torch.bfloat16)
+        expect = torch.nn.functional.linear(activations.float(), decoded.float()).to(
+            torch.bfloat16
+        )
         self.assertTrue(torch.equal(got, expect))
         self.assertEqual(int8.weight.dtype, torch.int8)
         self.assertIsNotNone(int8.scale)
@@ -867,11 +902,33 @@ print("drift_rel", round(drift_rel, 6))
         values = {}
         for line in completed.stdout.splitlines():
             key, _, raw = line.partition(" ")
-            if key in ("chosen", "bf16_probe", "fp32_probe", "page", "budget", "drift_max", "drift_rel"):
+            if key in (
+                "chosen",
+                "bf16_probe",
+                "fp32_probe",
+                "page",
+                "budget",
+                "drift_max",
+                "drift_rel",
+            ):
                 values[key] = raw
-        self.assertEqual(set(values), {"chosen", "bf16_probe", "fp32_probe", "page", "budget", "drift_max", "drift_rel"})
+        self.assertEqual(
+            set(values),
+            {
+                "chosen",
+                "bf16_probe",
+                "fp32_probe",
+                "page",
+                "budget",
+                "drift_max",
+                "drift_rel",
+            },
+        )
         chosen = values["chosen"] == "1"
-        self.assertEqual(chosen, prefer_fp32(float(values["bf16_probe"]), float(values["fp32_probe"])))
+        self.assertEqual(
+            chosen,
+            prefer_fp32(float(values["bf16_probe"]), float(values["fp32_probe"])),
+        )
         budget = float(values["budget"])
         self.assertLess(budget, 30.0, completed.stdout)
         if chosen:
@@ -895,7 +952,9 @@ print("drift_rel", round(drift_rel, 6))
                 self.proj = torch.nn.Module()
                 generator = torch.Generator().manual_seed(0)
                 # One Mesmer MLP projection: hidden 2560, intermediate 9216, paragraph of 192 tokens.
-                self.proj.weight = torch.randint(-127, 127, (9216, 2560), dtype=torch.int8, generator=generator)
+                self.proj.weight = torch.randint(
+                    -127, 127, (9216, 2560), dtype=torch.int8, generator=generator
+                )
                 self.proj.scale = torch.rand(9216, generator=generator) * 0.02 + 0.001
 
         block = Block()
@@ -936,8 +995,6 @@ print("drift_rel", round(drift_rel, 6))
             + format(frozen_call * 1000, ".2f")
             + " ms",
         )
-
-
 
 
 class HttpTests(unittest.TestCase):
@@ -989,7 +1046,10 @@ class HttpTests(unittest.TestCase):
             request = urllib.request.Request(
                 "http://127.0.0.1:" + str(port) + "/score",
                 data=data,
-                headers={"content-type": "application/json", "Authorization": "Bearer " + TOKEN},
+                headers={
+                    "content-type": "application/json",
+                    "Authorization": "Bearer " + TOKEN,
+                },
                 method="POST",
             )
             with urllib.request.urlopen(request, timeout=5) as response:
@@ -1145,7 +1205,14 @@ class HttpTests(unittest.TestCase):
         try:
             status, payload = post(
                 server.server_address[1],
-                {"texts": [("first " * 20).strip(), ("second " * 20).strip(), ("third " * 20).strip(), ("fourth " * 20).strip()]},
+                {
+                    "texts": [
+                        ("first " * 20).strip(),
+                        ("second " * 20).strip(),
+                        ("third " * 20).strip(),
+                        ("fourth " * 20).strip(),
+                    ]
+                },
                 timeout=5,
             )
             self.assertEqual(status, 200)
@@ -1227,8 +1294,19 @@ class HttpTests(unittest.TestCase):
                 if "assisted" in text:
                     return {
                         "verdict": "Mixed",
-                        "share": {"human": 0.0, "ai_assisted": 1.0, "ai_generated": 0.0},
-                        "segments": [{"label": "ai_assisted", "start": 0, "end": 12, "confidence": 0.9}],
+                        "share": {
+                            "human": 0.0,
+                            "ai_assisted": 1.0,
+                            "ai_generated": 0.0,
+                        },
+                        "segments": [
+                            {
+                                "label": "ai_assisted",
+                                "start": 0,
+                                "end": 12,
+                                "confidence": 0.9,
+                            }
+                        ],
                         "words": 60,
                         "tokens": 80,
                         "short": False,
@@ -1269,7 +1347,10 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(one["raw"], 0.0)
             self.assertEqual(one["verdict"], "Mixed")
             self.assertEqual(one["share"]["ai_assisted"], 1.0)
-            self.assertEqual(one["segments"], [{"label": "ai_assisted", "start": 0, "end": 12, "confidence": 0.9}])
+            self.assertEqual(
+                one["segments"],
+                [{"label": "ai_assisted", "start": 0, "end": 12, "confidence": 0.9}],
+            )
             self.assertEqual(one["confidence"], 0.9)
             self.assertNotIn("text_scored", one)
             self.assertNotIn(assisted.strip(), json.dumps(one))
@@ -1285,7 +1366,10 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(payload[0]["raw"], 0.9)
             self.assertEqual(payload[0]["verdict"], "AI")
             self.assertTrue(payload[0]["truncated"])
-            self.assertEqual(payload[0]["segments"], [{"label": "human", "start": 0, "end": 4, "confidence": 0.4}])
+            self.assertEqual(
+                payload[0]["segments"],
+                [{"label": "human", "start": 0, "end": 4, "confidence": 0.4}],
+            )
             self.assertEqual(payload[0]["confidence"], 0.4)
             self.assertEqual(payload[2]["confidence"], 0.9)
             self.assertNotIn("UNIQUE_SMAUG_PASSAGE", json.dumps(payload[0]))
@@ -1353,7 +1437,12 @@ class HttpTests(unittest.TestCase):
                     "verdict": verdict,
                     "share": share,
                     "segments": [
-                        {"label": label, "start": 0, "end": len(text), "confidence": confidence}
+                        {
+                            "label": label,
+                            "start": 0,
+                            "end": len(text),
+                            "confidence": confidence,
+                        }
                     ],
                     "words": len(text.split()),
                     "tokens": tokens,
@@ -1387,7 +1476,12 @@ class HttpTests(unittest.TestCase):
                     "verdict": "Human",
                     "share": {"human": 1.0, "ai_assisted": 0.0, "ai_generated": 0.0},
                     "segments": [
-                        {"label": "human", "start": 0, "end": len(text), "confidence": 0.99}
+                        {
+                            "label": "human",
+                            "start": 0,
+                            "end": len(text),
+                            "confidence": 0.99,
+                        }
                     ],
                     "words": len(text.split()),
                     "tokens": 140,
@@ -1429,7 +1523,12 @@ class HttpTests(unittest.TestCase):
                     "verdict": verdict,
                     "share": share,
                     "segments": [
-                        {"label": label, "start": 0, "end": len(text), "confidence": confidence}
+                        {
+                            "label": label,
+                            "start": 0,
+                            "end": len(text),
+                            "confidence": confidence,
+                        }
                     ],
                     "words": len(text.split()),
                     "tokens": 80,
@@ -1460,7 +1559,7 @@ class HttpTests(unittest.TestCase):
     def test_smaug_page_batch_drops_a_weak_generated_label(self):
         import types
 
-        import torch
+        torch = require_torch(self)
 
         module = types.ModuleType("fake_detector")
 
@@ -1495,7 +1594,11 @@ class HttpTests(unittest.TestCase):
         module.norm_text = norm_text
         module.decode_prepared = decode_prepared
         module.prepare = prepare
-        module.LABELS = {"human": "human", "assisted": "ai_assisted", "generated": "ai_generated"}
+        module.LABELS = {
+            "human": "human",
+            "assisted": "ai_assisted",
+            "generated": "ai_generated",
+        }
         exec(
             "def analyze(self, text, tokenizer, batch_size=8):\n"
             "    raise AssertionError('a page is one forward')\n",
@@ -1553,7 +1656,9 @@ class HttpTests(unittest.TestCase):
         os.environ["SCORER_FORWARD"] = "smaug"
         try:
             self.assertEqual(_forward_kind("/tmp/model.gguf"), "smaug")
-            self.assertEqual(_resolve_model_path(""), "abacusai/Smaug-AI-Text-Detector-E4B")
+            self.assertEqual(
+                _resolve_model_path(""), "abacusai/Smaug-AI-Text-Detector-E4B"
+            )
             self.assertFalse(_mesmer_requested("abacusai/Smaug-AI-Text-Detector-E4B"))
         finally:
             if previous is None:
@@ -1566,7 +1671,9 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(_resolve_model_path("/tmp/local"), "/tmp/local")
         os.environ["SCORER_FORWARD"] = "llama"
         try:
-            self.assertEqual(_forward_kind("abacusai/Smaug-AI-Text-Detector-E4B"), "llama")
+            self.assertEqual(
+                _forward_kind("abacusai/Smaug-AI-Text-Detector-E4B"), "llama"
+            )
         finally:
             if previous is None:
                 os.environ.pop("SCORER_FORWARD", None)
@@ -1594,11 +1701,15 @@ class HttpTests(unittest.TestCase):
             else:
                 os.environ["SMAUG_BATCH"] = previous
         with tempfile.TemporaryDirectory() as folder:
-            with open(os.path.join(folder, "config.json"), "w", encoding="utf-8") as handle:
+            with open(
+                os.path.join(folder, "config.json"), "w", encoding="utf-8"
+            ) as handle:
                 json.dump({"model_type": "ai_text_detector"}, handle)
             self.assertEqual(_forward_kind(folder), "smaug")
         with tempfile.TemporaryDirectory() as folder:
-            with open(os.path.join(folder, "config.json"), "w", encoding="utf-8") as handle:
+            with open(
+                os.path.join(folder, "config.json"), "w", encoding="utf-8"
+            ) as handle:
                 json.dump({"detector": {"kind": "mesmer"}}, handle)
             self.assertEqual(_forward_kind(folder), "mesmer")
         self.assertEqual(choose_smaug_device("cpu", 64 * 1024**3), "cpu")
@@ -1609,13 +1720,21 @@ class HttpTests(unittest.TestCase):
     def test_smaug_compute_stays_on_bf16_unless_fp32_is_clearly_faster(self):
         # A much faster int8 sample is ignored. That kernel scores generated text as human.
         samples = (("bf16", 1.0), ("fp32", 0.9), ("int8", 0.05))
-        self.assertEqual(choose_smaug_compute(samples, mem_available=64 * 1024**3), "bf16")
-        self.assertEqual(choose_smaug_compute(samples, mem_available=8 * 1024**3), "bf16")
+        self.assertEqual(
+            choose_smaug_compute(samples, mem_available=64 * 1024**3), "bf16"
+        )
+        self.assertEqual(
+            choose_smaug_compute(samples, mem_available=8 * 1024**3), "bf16"
+        )
         tight = (("bf16", 1.0), ("fp32", 0.4), ("int8", 0.05))
         self.assertEqual(choose_smaug_compute(tight, mem_available=8 * 1024**3), "fp32")
-        self.assertEqual(choose_smaug_compute(tight, mem_available=64 * 1024**3), "fp32")
+        self.assertEqual(
+            choose_smaug_compute(tight, mem_available=64 * 1024**3), "fp32"
+        )
         close = (("bf16", 1.0), ("fp32", 0.9), ("int8", 0.85))
-        self.assertEqual(choose_smaug_compute(close, mem_available=64 * 1024**3), "bf16")
+        self.assertEqual(
+            choose_smaug_compute(close, mem_available=64 * 1024**3), "bf16"
+        )
         runtime = (
             ("bf16", 4, 1.0),
             ("bf16", 8, 0.9),
@@ -1624,10 +1743,16 @@ class HttpTests(unittest.TestCase):
             ("int8", 4, 0.2),
             ("int8", 8, 0.05),
         )
-        self.assertEqual(choose_smaug_runtime(runtime, mem_available=64 * 1024**3), ("fp32", 4))
-        self.assertEqual(choose_smaug_runtime(runtime, mem_available=8 * 1024**3), ("fp32", 4))
+        self.assertEqual(
+            choose_smaug_runtime(runtime, mem_available=64 * 1024**3), ("fp32", 4)
+        )
+        self.assertEqual(
+            choose_smaug_runtime(runtime, mem_available=8 * 1024**3), ("fp32", 4)
+        )
         slow_fp32 = (("bf16", 4, 1.0), ("fp32", 4, 0.95), ("int8", 4, 0.05))
-        self.assertEqual(choose_smaug_runtime(slow_fp32, mem_available=8 * 1024**3), ("bf16", 4))
+        self.assertEqual(
+            choose_smaug_runtime(slow_fp32, mem_available=8 * 1024**3), ("bf16", 4)
+        )
 
     def test_smaug_int8_request_uses_the_fp32_kernel(self):
         previous = os.environ.get("SMAUG_COMPUTE")
@@ -1645,7 +1770,7 @@ class HttpTests(unittest.TestCase):
                 os.environ["SMAUG_COMPUTE"] = previous
 
     def test_smaug_int8_leaves_the_score_heads_alone(self):
-        import torch
+        torch = require_torch(self)
         from torch import nn
 
         class Net(nn.Module):
@@ -1655,7 +1780,9 @@ class HttpTests(unittest.TestCase):
                 self.token_head = nn.Linear(4, 3, bias=False)
                 self.window_head = nn.Linear(4, 2, bias=False)
                 self.encoder.weight.data = self.encoder.weight.data.to(torch.bfloat16)
-                self.token_head.weight.data = self.token_head.weight.data.to(torch.bfloat16)
+                self.token_head.weight.data = self.token_head.weight.data.to(
+                    torch.bfloat16
+                )
 
         model = Net()
         apply_smaug_compute(model, "int8")
@@ -1672,7 +1799,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(tuple(probed(torch.randn(2, 4)).shape), (2, 4))
 
     def test_smaug_fp32_compute_keeps_the_bf16_weights(self):
-        import torch
+        torch = require_torch(self)
         from torch import nn
 
         class Net(nn.Module):
@@ -1689,13 +1816,15 @@ class HttpTests(unittest.TestCase):
         self.assertIsInstance(model.token_head, nn.Linear)
         hidden = torch.randn(2, 4, dtype=torch.bfloat16)
         activated = model.encoder(hidden)
-        expected = torch.nn.functional.linear(hidden.float(), model.encoder.inner.weight.float())
+        expected = torch.nn.functional.linear(
+            hidden.float(), model.encoder.inner.weight.float()
+        )
         self.assertEqual(activated.dtype, torch.float32)
         self.assertTrue(torch.equal(activated, expected))
         self.assertEqual(model.smaug_compute, "fp32")
 
     def test_smaug_fp32_cache_matches_after_the_bf16_pages_drop(self):
-        import torch
+        torch = require_torch(self)
         from torch import nn
 
         torch.manual_seed(0)
@@ -1723,7 +1852,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(float(flat[2048:-2048].abs().sum()), 0.0)
 
     def test_smaug_fp32_pin_keeps_the_cast_for_the_next_call(self):
-        import torch
+        torch = require_torch(self)
         from torch import nn
 
         from scorer import smaug as smaug_module
@@ -1732,7 +1861,9 @@ class HttpTests(unittest.TestCase):
         layer = nn.Linear(1024, 2048, bias=False)
         layer.weight.data = torch.randn(2048, 1024, dtype=torch.bfloat16)
         hidden = torch.randn(3, 1024, dtype=torch.bfloat16)
-        expected = torch.nn.functional.linear(hidden.float(), layer.weight.detach().float())
+        expected = torch.nn.functional.linear(
+            hidden.float(), layer.weight.detach().float()
+        )
 
         class Net(nn.Module):
             def __init__(self):
@@ -1756,7 +1887,7 @@ class HttpTests(unittest.TestCase):
         self.assertTrue(torch.equal(second, expected))
 
     def test_smaug_kv_shared_tail_matches_the_full_window(self):
-        import torch
+        torch = require_torch(self)
         from torch import nn
         from transformers.models.gemma4.configuration_gemma4 import Gemma4TextConfig
         from transformers.models.gemma4.modeling_gemma4 import Gemma4TextModel
@@ -1793,7 +1924,9 @@ class HttpTests(unittest.TestCase):
         ones = torch.ones_like(tokens)
         tail = (tokens.shape[1] - 1) // 2
         with torch.inference_mode():
-            full = encoder(input_ids=tokens, attention_mask=ones).last_hidden_state[:, -tail:]
+            full = encoder(input_ids=tokens, attention_mask=ones).last_hidden_state[
+                :, -tail:
+            ]
             kept = encoder(
                 input_ids=tokens,
                 attention_mask=_tail_attention_masks(encoder, tokens, ones),
@@ -1825,7 +1958,7 @@ class HttpTests(unittest.TestCase):
     def test_smaug_page_windows_share_one_forward(self):
         import types
 
-        import torch
+        torch = require_torch(self)
 
         module = types.ModuleType("fake_detector")
 
@@ -1857,7 +1990,11 @@ class HttpTests(unittest.TestCase):
         module.norm_text = norm_text
         module.decode_prepared = decode_prepared
         module.prepare = prepare
-        module.LABELS = {"human": "human", "assisted": "ai_assisted", "generated": "ai_generated"}
+        module.LABELS = {
+            "human": "human",
+            "assisted": "ai_assisted",
+            "generated": "ai_generated",
+        }
         exec(
             "def analyze(self, text, tokenizer, batch_size=8):\n"
             "    raise AssertionError('one page is one forward')\n",
@@ -1910,7 +2047,9 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(calls[0][0], 2)
         self.assertEqual(scored[0].ai, 0.0)
         self.assertEqual(scored[1].extra["verdict"], "Human")
-        self.assertEqual(_window_units([1, 2, 3, 4, 5], step=8, stride=4), [(0, [1, 2, 3, 4, 5])])
+        self.assertEqual(
+            _window_units([1, 2, 3, 4, 5], step=8, stride=4), [(0, [1, 2, 3, 4, 5])]
+        )
 
     def test_smaug_loader_keeps_trust_remote_code(self):
         class First:
@@ -1920,7 +2059,9 @@ class HttpTests(unittest.TestCase):
                 return "loaded"
 
         loader = First()
-        self.assertEqual(_from_pretrained(loader, "abacusai/Smaug-AI-Text-Detector-E4B"), "loaded")
+        self.assertEqual(
+            _from_pretrained(loader, "abacusai/Smaug-AI-Text-Detector-E4B"), "loaded"
+        )
         self.assertEqual(loader.model_id, "abacusai/Smaug-AI-Text-Detector-E4B")
         self.assertTrue(loader.kwargs["trust_remote_code"])
         self.assertIn("dtype", loader.kwargs)
@@ -1933,12 +2074,16 @@ class HttpTests(unittest.TestCase):
                 self.calls.append(kwargs)
                 extra = set(kwargs) - {"trust_remote_code"}
                 if extra:
-                    raise TypeError("unexpected keyword argument '%s'" % sorted(extra)[0])
+                    raise TypeError(
+                        "unexpected keyword argument '%s'" % sorted(extra)[0]
+                    )
                 return "loaded"
 
         older = Older()
         self.assertEqual(_from_pretrained(older, "local-smaug"), "loaded")
-        self.assertTrue(all(call.get("trust_remote_code") is True for call in older.calls))
+        self.assertTrue(
+            all(call.get("trust_remote_code") is True for call in older.calls)
+        )
         self.assertEqual(set(older.calls[-1]), {"trust_remote_code"})
 
         class Broken:
@@ -2064,11 +2209,15 @@ class TelemetryTests(unittest.TestCase):
             stop(server)
 
     def test_otlp_listener_gets_spans_without_secrets(self):
-        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
+            OTLPSpanExporter,
+        )
         from opentelemetry.sdk.resources import Resource
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+            InMemorySpanExporter,
+        )
 
         posts = []
 
@@ -2092,11 +2241,17 @@ class TelemetryTests(unittest.TestCase):
         passage = "UNIQUE_PASSAGE_SHOULD_NOT_EXPORT " * 4
         token = "UNIQUE_BEARER_SHOULD_NOT_EXPORT"
         try:
-            endpoint = "http://127.0.0.1:" + str(collector.server_address[1]) + "/v1/traces"
+            endpoint = (
+                "http://127.0.0.1:" + str(collector.server_address[1]) + "/v1/traces"
+            )
             memory = InMemorySpanExporter()
-            provider = TracerProvider(resource=Resource.create({"service.name": "ai-lens-scorer"}))
+            provider = TracerProvider(
+                resource=Resource.create({"service.name": "ai-lens-scorer"})
+            )
             provider.add_span_processor(SimpleSpanProcessor(memory))
-            provider.add_span_processor(SimpleSpanProcessor(OTLPSpanExporter(endpoint=endpoint)))
+            provider.add_span_processor(
+                SimpleSpanProcessor(OTLPSpanExporter(endpoint=endpoint))
+            )
             app = build_app(
                 FixedForward(180, 0.0),
                 token,
@@ -2105,7 +2260,9 @@ class TelemetryTests(unittest.TestCase):
             )
             server = app.serve("127.0.0.1", 0)
             try:
-                status, payload = post(server.server_address[1], {"text": passage}, token=token)
+                status, payload = post(
+                    server.server_address[1], {"text": passage}, token=token
+                )
                 self.assertEqual(status, 200)
                 self.assertIn("ai", payload)
             finally:
@@ -2131,7 +2288,9 @@ class TelemetryTests(unittest.TestCase):
             self.assertEqual(parent.kind.name, "SERVER")
             gate = next(span for span in spans if span.name == "gate")
             self.assertIs(gate.attributes["accepted"], True)
-            self.assertEqual(parent.resource.attributes["service.name"], "ai-lens-scorer")
+            self.assertEqual(
+                parent.resource.attributes["service.name"], "ai-lens-scorer"
+            )
             blob = b"".join(posts)
             self.assertIn(b"POST /score", blob)
             self.assertIn(b"forward", blob)
@@ -2147,12 +2306,19 @@ class TelemetryTests(unittest.TestCase):
     def test_traceparent_is_the_parent_and_secrets_stay_out(self):
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+            InMemorySpanExporter,
+        )
 
         memory = InMemorySpanExporter()
         provider = TracerProvider()
         provider.add_span_processor(SimpleSpanProcessor(memory))
-        app = build_app(FixedForward(90, 0.0), TOKEN, "model.gguf", provider.get_tracer("ai-lens-scorer"))
+        app = build_app(
+            FixedForward(90, 0.0),
+            TOKEN,
+            "model.gguf",
+            provider.get_tracer("ai-lens-scorer"),
+        )
         server = app.serve("127.0.0.1", 0)
         trace_id = "0af7651916cd43dd8448eb211c80319c"
         parent_id = "b7ad6b7169203331"
@@ -2176,25 +2342,38 @@ class TelemetryTests(unittest.TestCase):
     def test_unauthorized_does_not_read_or_score(self):
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+            InMemorySpanExporter,
+        )
 
         memory = InMemorySpanExporter()
         provider = TracerProvider()
         provider.add_span_processor(SimpleSpanProcessor(memory))
-        app = build_app(FixedForward(90, 0.0), TOKEN, "model.gguf", provider.get_tracer("ai-lens-scorer"))
+        app = build_app(
+            FixedForward(90, 0.0),
+            TOKEN,
+            "model.gguf",
+            provider.get_tracer("ai-lens-scorer"),
+        )
         server = app.serve("127.0.0.1", 0)
         try:
-            status, _payload = post(server.server_address[1], {"text": PASSAGE}, token="nope")
+            status, _payload = post(
+                server.server_address[1], {"text": PASSAGE}, token="nope"
+            )
             self.assertEqual(status, 401)
         finally:
             stop(server)
-        self.assertEqual(sorted(span.name for span in memory.get_finished_spans()), ["POST /score"])
+        self.assertEqual(
+            sorted(span.name for span in memory.get_finished_spans()), ["POST /score"]
+        )
 
     def test_llama_phases_are_separate_spans(self):
         import numpy as np
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+            InMemorySpanExporter,
+        )
 
         memory = InMemorySpanExporter()
         provider = TracerProvider()
@@ -2235,7 +2414,9 @@ class TelemetryTests(unittest.TestCase):
     def test_pool_wait_is_its_own_span(self):
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+            InMemorySpanExporter,
+        )
 
         memory = InMemorySpanExporter()
         provider = TracerProvider()
@@ -2267,7 +2448,9 @@ class TelemetryTests(unittest.TestCase):
     def test_mesmer_spans_split_tokenize_and_predict(self):
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+            InMemorySpanExporter,
+        )
 
         memory = InMemorySpanExporter()
         provider = TracerProvider()
@@ -2291,15 +2474,21 @@ class TelemetryTests(unittest.TestCase):
         with tracer.start_as_current_span("forward"):
             scored = forward.run_many([PASSAGE, "short"])
         self.assertEqual(len(scored), 2)
-        names = [span.name for span in memory.get_finished_spans() if span.name != "forward"]
+        names = [
+            span.name for span in memory.get_finished_spans() if span.name != "forward"
+        ]
         self.assertEqual(names, ["tokenize", "predict"])
-        rendered = json.dumps([dict(span.attributes) for span in memory.get_finished_spans()], default=str)
+        rendered = json.dumps(
+            [dict(span.attributes) for span in memory.get_finished_spans()], default=str
+        )
         self.assertNotIn(PASSAGE, rendered)
 
     def test_smaug_predict_span_omits_the_passage(self):
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+            InMemorySpanExporter,
+        )
 
         memory = InMemorySpanExporter()
         provider = TracerProvider()
@@ -2314,7 +2503,11 @@ class TelemetryTests(unittest.TestCase):
                         "short": True,
                         "tokens": 80,
                         "verdict": "AI",
-                        "share": {"human": 0.0, "ai_assisted": 0.0, "ai_generated": 1.0},
+                        "share": {
+                            "human": 0.0,
+                            "ai_assisted": 0.0,
+                            "ai_generated": 1.0,
+                        },
                         "text_scored": text,
                     }
                 return {
@@ -2340,19 +2533,27 @@ class TelemetryTests(unittest.TestCase):
         self.assertIsNone(scored[1].ai)
         self.assertEqual(scored[2].token_count, MIN_SCORE_TOKENS - 1)
         self.assertIsNone(scored[2].ai)
-        names = [span.name for span in memory.get_finished_spans() if span.name != "forward"]
+        names = [
+            span.name for span in memory.get_finished_spans() if span.name != "forward"
+        ]
         self.assertEqual(names, ["predict"])
-        predict = next(span for span in memory.get_finished_spans() if span.name == "predict")
+        predict = next(
+            span for span in memory.get_finished_spans() if span.name == "predict"
+        )
         self.assertEqual(predict.attributes["passage_count"], 2)
         self.assertEqual(predict.attributes["token_count"], 90 + MIN_SCORE_TOKENS - 1)
-        rendered = json.dumps([dict(span.attributes) for span in memory.get_finished_spans()], default=str)
+        rendered = json.dumps(
+            [dict(span.attributes) for span in memory.get_finished_spans()], default=str
+        )
         self.assertNotIn("council", rendered)
         self.assertNotIn("text_scored", rendered)
 
     def test_span_attributes_drop_passage_and_token(self):
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+            InMemorySpanExporter,
+        )
         from scorer.spans import span
 
         memory = InMemorySpanExporter()

@@ -108,11 +108,16 @@ def configure_threads():
     if mkldnn is not None:
         mkldnn.enabled = True
     if _CHOSEN_THREADS is None:
-        samples = [(count, measure_page_seconds(count)) for count in thread_candidates(usable_cpus())]
+        samples = [
+            (count, measure_page_seconds(count))
+            for count in thread_candidates(usable_cpus())
+        ]
         _CHOSEN_THREADS = fastest_thread_count(samples)
         logger.info(
             "Mesmer thread probe %s chosen %s",
-            " ".join("%s=%.0fms" % (count, seconds * 1000) for count, seconds in samples),
+            " ".join(
+                "%s=%.0fms" % (count, seconds * 1000) for count, seconds in samples
+            ),
             _CHOSEN_THREADS,
         )
     torch.set_num_threads(_CHOSEN_THREADS)
@@ -129,7 +134,9 @@ def dequant_rows(weight, scale, rows=16384):
     out = torch.empty(weight.shape, dtype=torch.bfloat16, device=weight.device)
     for start in range(0, weight.shape[0], rows):
         stop = start + rows
-        out[start:stop] = (weight[start:stop].float() * scale[start:stop, None]).to(torch.bfloat16)
+        out[start:stop] = (weight[start:stop].float() * scale[start:stop, None]).to(
+            torch.bfloat16
+        )
     return out
 
 
@@ -269,7 +276,11 @@ def _fp32_linear(module, activations, original):
     import torch.nn.functional as F
 
     weight = module.weight
-    if activations.dtype != torch.bfloat16 or activations.device.type != "cpu" or weight.ndim != 2:
+    if (
+        activations.dtype != torch.bfloat16
+        or activations.device.type != "cpu"
+        or weight.ndim != 2
+    ):
         return original(activations)
     scale = module.scale
     if scale is None and weight.dtype == torch.bfloat16:
@@ -325,7 +336,7 @@ def _delta_rule(detector):
 
 # int8 weights expand toward the bf16 checkpoint. A card with less than this free
 # cannot hold that plus the model already resident for the rest of the homelab.
-GPU_FREE_FOR_MESMER = 10 * 1024 ** 3
+GPU_FREE_FOR_MESMER = 10 * 1024**3
 
 
 def gpu_free_bytes():
@@ -447,7 +458,11 @@ def prepare_mesmer(detector, int8):
     compute = "bf16"
     if backbone is not None:
         candidates = _fp32_candidates(backbone)
-        if candidates and not _uses_cuda(detector, candidates) and fp32_linear_is_faster():
+        if (
+            candidates
+            and not _uses_cuda(detector, candidates)
+            and fp32_linear_is_faster()
+        ):
             install_fp32_linears(backbone)
             compute = "fp32"
     detector.compute = compute
@@ -457,7 +472,9 @@ def prepare_mesmer(detector, int8):
     except Exception:
         if not hooked:
             raise
-        logger.warning("mesmer recurrence on CPU failed; using the kernel that came with the model")
+        logger.warning(
+            "mesmer recurrence on CPU failed; using the kernel that came with the model"
+        )
         restore_eager_delta(detector)
         detector.predict([WARMUP_TEXT])
     return threads, frozen
