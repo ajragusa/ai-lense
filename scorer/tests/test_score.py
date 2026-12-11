@@ -1351,6 +1351,7 @@ class HttpTests(unittest.TestCase):
                 one["segments"],
                 [{"label": "ai_assisted", "start": 0, "end": 12, "confidence": 0.9}],
             )
+            self.assertEqual(one["confidence"], 0.9)
             self.assertNotIn("text_scored", one)
             self.assertNotIn(assisted.strip(), json.dumps(one))
             status, payload = post(
@@ -1369,6 +1370,8 @@ class HttpTests(unittest.TestCase):
                 payload[0]["segments"],
                 [{"label": "human", "start": 0, "end": 4, "confidence": 0.4}],
             )
+            self.assertEqual(payload[0]["confidence"], 0.4)
+            self.assertEqual(payload[2]["confidence"], 0.9)
             self.assertNotIn("UNIQUE_SMAUG_PASSAGE", json.dumps(payload[0]))
             self.assertEqual(payload[1], {"reason": "not enough to score"})
             self.assertAlmostEqual(payload[2]["ai"], 0.6)
@@ -1541,13 +1544,17 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(weak.extra["verdict"], "Human")
         self.assertEqual(weak.ai, 0.0)
         self.assertEqual(weak.extra["segments"][0]["label"], "human")
+        self.assertEqual(weak.extra["segments"][0]["confidence"], 0.937)
+        self.assertEqual(weak.extra["confidence"], 0.937)
         held = forward._analyze("A human-label passage. " + ("word " * 60))
         self.assertEqual(held.extra["verdict"], "Human")
         self.assertEqual(held.extra["segments"][0]["confidence"], 0.90)
+        self.assertEqual(held.extra["confidence"], 0.9)
         clear = forward._analyze("Some clear-generated prose. " + ("word " * 60))
         self.assertEqual(clear.extra["verdict"], "AI")
         self.assertEqual(clear.ai, 1.0)
         self.assertEqual(clear.extra["segments"][0]["confidence"], 0.986)
+        self.assertEqual(clear.extra["confidence"], 0.986)
 
     def test_smaug_page_batch_drops_a_weak_generated_label(self):
         import types

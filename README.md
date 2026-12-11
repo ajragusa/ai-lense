@@ -25,7 +25,7 @@ Permissions in `manifest.json` are `storage`, `activeTab`, and `scripting`, plus
 
 The passage text is sent to the URL you save. The token goes out only as an `Authorization: Bearer` header. The page does not receive the token. The score request is sent by the extension service worker, so it does not appear in the page's network panel. On `chrome://extensions`, open the AI Lens service worker and use that network panel.
 
-Leave **Trace collector** empty and the extension exports nothing. Details are in [SECURITY.md](SECURITY.md).
+**Trace collector** sits under **Advanced**. Leave it empty and the extension exports nothing. Details are in [SECURITY.md](SECURITY.md).
 
 ## What you see
 
@@ -34,6 +34,7 @@ With a URL saved, a visible page is scanned on its own, including passages that 
 - At 50% and under the chip is green and reads as the human share, so 25% AI is **75% Human**.
 - Above 50% and under 70% it is yellow and reads **AI Assisted**.
 - At 70% and above it is red and reads that share, for example **70% AI**.
+- A Smaug score names the label and the model's confidence: **Human Written 92% confidence**, **AI Assisted 90% confidence**, or **AI Generated 99% confidence**. The badge uses those words when the page leans one way. A mixed page keeps the share, so 25% AI still reads 75% Human.
 
 A passage with no score stays unmarked. Neighboring passages are joined until a block is about 160 words, and a block stops around 280, so a page of short paragraphs is scored in a few blocks instead of being skipped. The corner badge and the toolbar badge use the same words for the length-weighted average of the text that received a score, and only when that is at least half of the collected text. A couple of paragraphs do not set the badge for the rest of the page. When every passage comes back too short to score, the badge stays and reads **not enough to score**. A spinner sits in that corner, and in the popup, until the reply arrives.
 
@@ -79,7 +80,7 @@ The program in this repository is [`scorer/`](scorer/). How to run it, put HTTPS
 
 ## Develop
 
-The extension tests use Node's built-in test runner. The Python suite does not download a model.
+The extension tests use Node's built-in test runner. The Python suite does not download a model. How to run each model is in [docs/deployment.md](docs/deployment.md).
 
 ```bash
 npm install

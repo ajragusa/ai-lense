@@ -234,14 +234,16 @@ test("the collector URL survives a mode switch", () => {
   const dom = new JSDOM(html);
   const document = dom.window.document;
   bindPopup(document, memoryChrome(stored));
-  assert.equal(document.getElementById("trace-panel").open, false);
+  assert.equal(document.getElementById("advanced-panel").open, false);
+  assert.equal(document.getElementById("advanced-panel").textContent.includes("A page goes out as one chat prompt"), true);
+  assert.equal(document.querySelector("#panel > #mode-help"), null);
   document.getElementById("otel-endpoint").value = "http://127.0.0.1:4318";
   document.getElementById("otel-headers").value = "Authorization=Bearer otel-secret";
   document.getElementById("otel-endpoint").dispatchEvent(new dom.window.Event("change"));
   document.getElementById("endpoint").value = "http://llm.example/v1/chat/completions";
   chooseMode(document, dom.window, "scorer");
   assert.equal(document.getElementById("otel-endpoint").value, "http://127.0.0.1:4318");
-  assert.equal(document.getElementById("trace-panel").open, true);
+  assert.equal(document.getElementById("advanced-panel").open, true);
   assert.equal(stored.otelEndpoint, "http://127.0.0.1:4318");
   assert.equal(stored.otelHeaders, "Authorization=Bearer otel-secret");
   assert.equal(stored.llmEndpoint, "http://llm.example/v1/chat/completions");

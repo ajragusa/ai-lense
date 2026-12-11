@@ -104,13 +104,13 @@
     };
   }
 
-  function scoreLabel(percent) {
-    if (typeof module === "object" && module.exports) return require("./marks.js").scoreLabel(percent);
-    return globalThis.AILens.scoreLabel(percent);
+  function scoreLabel(percent, confidence) {
+    if (typeof module === "object" && module.exports) return require("./marks.js").scoreLabel(percent, confidence);
+    return globalThis.AILens.scoreLabel(percent, confidence);
   }
 
   function formatResult(result) {
-    if (result && result.kind === "score") return scoreLabel(Math.round(result.ai * 100));
+    if (result && result.kind === "score") return scoreLabel(Math.round(result.ai * 100), result.confidence);
     if (result && result.kind === "reason") return result.reason;
     return "unavailable";
   }
@@ -243,7 +243,7 @@
       if (!response) return { kind: "reason", reason: "no passages" };
       if (response.reason) return { kind: "reason", reason: response.reason };
       if (response.passages === 0) return { kind: "reason", reason: "no passages" };
-      if (response.percent != null) return { kind: "reason", reason: scoreLabel(response.percent) };
+      if (response.percent != null) return { kind: "reason", reason: scoreLabel(response.percent, response.confidence) };
       return null;
     } catch (error) {
       return cannotScore();
@@ -268,7 +268,7 @@
     const pageButton = document.getElementById("score-page");
     const otelEndpointInput = document.getElementById("otel-endpoint");
     const otelHeadersInput = document.getElementById("otel-headers");
-    const tracePanel = document.getElementById("trace-panel");
+    const advancedPanel = document.getElementById("advanced-panel");
     let settings = readSettings({});
 
     function showAbout(open) {
@@ -293,7 +293,7 @@
       if (pageButton) pageButton.disabled = !on;
       if (otelEndpointInput) otelEndpointInput.value = settings.otelEndpoint || "";
       if (otelHeadersInput) otelHeadersInput.value = settings.otelHeaders || "";
-      if (tracePanel && settings.otelEndpoint) tracePanel.open = true;
+      if (advancedPanel && settings.otelEndpoint) advancedPanel.open = true;
       document.body.classList.toggle("is-off", !on);
       document.querySelectorAll('input[name="mode"]').forEach((radio) => {
         radio.checked = radio.value === settings.mode;
