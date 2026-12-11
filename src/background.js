@@ -1,7 +1,7 @@
 "use strict";
 
 if (typeof importScripts === "function") {
-  importScripts("trace.js", "score.js", "popup.js", "client.js", "marks.js");
+  importScripts("limit.js", "trace.js", "score.js", "popup.js", "client.js", "marks.js");
 }
 
 (function (root, factory) {
@@ -117,7 +117,7 @@ if (typeof importScripts === "function") {
       chromeApi.action.setBadgeBackgroundColor({ color: view.color, tabId: tabId });
     }
     if (chromeApi.action.setTitle) {
-      const label = view.label || (reason === "not enough to score" ? reason : "");
+      const label = view.label || (reason ? String(reason) : "");
       chromeApi.action.setTitle({
         title: label ? "AI Lens " + label : "AI Lens",
         tabId: tabId,
@@ -135,6 +135,7 @@ if (typeof importScripts === "function") {
     "llmToken",
     "scorerEndpoint",
     "scorerToken",
+    "scanMode",
     "autoScan",
     "enabled",
   ];
@@ -157,9 +158,25 @@ if (typeof importScripts === "function") {
       const settings = settingsApi().readSettings(stored);
       return {
         enabled: settingsApi().autoEnabled(stored),
-        extension: settings.enabled !== false,
+        extension: settings.scanMode !== "off",
       };
     });
+  }
+
+  function limitApi() {
+    if (typeof module === "object" && module.exports) return require("./limit.js");
+    return globalThis.AILens;
+  }
+
+  function rateRows(count) {
+    const rows = [];
+    for (let i = 0; i < count; i += 1) rows.push({ kind: "reason", reason: "rate limit" });
+    return rows;
+  }
+
+  function senderKey(sender) {
+    if (sender && sender.tab && sender.tab.id != null) return sender.tab.id;
+    return "extension";
   }
 
   function broadcastAuto(chromeApi, state) {
@@ -241,8 +258,15 @@ if (typeof importScripts === "function") {
   }
 
   function listen(chromeApi, fetchImpl) {
+    const passages = limitApi().createPassageLimit();
+    const maxTexts = 500;
     chromeApi.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message.type === "score-text") {
+        const budget = passages.take(senderKey(_sender), 1);
+        if (budget.allowed === 0) {
+          sendResponse({ kind: "reason", reason: "rate limit" });
+          return true;
+        }
         handleScoreText(message.text, chromeApi, fetchImpl, message.traceparent).then(
           (payload) => sendResponse(payload.result),
           () => sendResponse({ kind: "unavailable" })
@@ -250,9 +274,16 @@ if (typeof importScripts === "function") {
         return true;
       }
       if (message.type === "score-passages") {
-        handleScoreTexts(message.texts, chromeApi, fetchImpl, message.traceparent).then(
-          (payload) => sendResponse(payload.results),
-          () => sendResponse(unavailableResults(message.texts))
+        const texts = Array.isArray(message.texts) ? message.texts.slice(0, maxTexts) : [];
+        const budget = passages.take(senderKey(_sender), texts.length);
+        if (budget.allowed === 0) {
+          sendResponse(rateRows(texts.length));
+          return true;
+        }
+        const slice = texts.slice(0, budget.allowed);
+        handleScoreTexts(slice, chromeApi, fetchImpl, message.traceparent).then(
+          (payload) => sendResponse((payload.results || []).concat(rateRows(budget.limited))),
+          () => sendResponse(unavailableResults(slice).concat(rateRows(budget.limited)))
         );
         return true;
       }

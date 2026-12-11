@@ -292,6 +292,9 @@ test("the page badge is the length-weighted average score", () => {
   assert.equal(note, document.getElementById("ai-lens-badge"));
   assert.equal(note.textContent, "not enough to score");
   assert.equal(note.classList.contains("grey"), true);
+  paintBadge(document, { percent: null, reason: "rate limit" });
+  assert.equal(document.getElementById("ai-lens-badge").textContent, "rate limit");
+  assert.equal(document.getElementById("ai-lens-badge").classList.contains("grey"), true);
   assert.equal(note.classList.contains("ai-lens-waiting"), false);
   assert.equal(note.querySelector(".ai-lens-spinner"), null);
   assert.equal(article.contains(note), false);

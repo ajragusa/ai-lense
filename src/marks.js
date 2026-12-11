@@ -269,17 +269,19 @@
   function paintBadge(document, share) {
     if (!document || typeof document.getElementById !== "function" || !document.body) return null;
     const previous = document.getElementById("ai-lens-badge");
-    const short = Boolean(share && share.percent == null && share.reason === "not enough to score");
-    if (!share || (share.percent == null && !short)) {
+    const held = share && share.percent == null && (share.reason === "not enough to score" || share.reason === "rate limit")
+      ? share.reason
+      : "";
+    if (!share || (share.percent == null && !held)) {
       if (previous) previous.remove();
       return null;
     }
     const badge = previous || document.createElement("div");
     badge.id = "ai-lens-badge";
-    if (short) {
+    if (held) {
       badge.className = "ai-lens-badge grey";
-      badge.textContent = "not enough to score";
-      badge.title = "not enough to score";
+      badge.textContent = held;
+      badge.title = held;
     } else {
       badge.className = "ai-lens-badge " + shareBand(share.percent);
       badge.textContent = scoreLabel(share.percent);

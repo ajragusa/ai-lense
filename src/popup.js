@@ -33,6 +33,7 @@
     "llmToken",
     "scorerEndpoint",
     "scorerToken",
+    "scanMode",
     "autoScan",
     "enabled",
     "otelEndpoint",
@@ -121,43 +122,46 @@
     node.style.color = result && result.kind === "score" ? "" : "#333333";
   }
 
+  function scanModeOf(data) {
+    if (data.scanMode === "off" || data.scanMode === "manual" || data.scanMode === "automatic") {
+      return data.scanMode;
+    }
+    if (data.enabled === false) return "off";
+    if (data.autoScan === true) return "automatic";
+    return "manual";
+  }
+
   function readSettings(stored) {
     const data = stored || {};
-    const autoScan = data.autoScan !== false;
-    const enabled = data.enabled !== false;
-    if (data.mode === LLM || data.mode === SCORER) {
-      return {
-        mode: data.mode,
-        autoScan: autoScan,
-        enabled: enabled,
-        llmEndpoint: data.llmEndpoint || "",
-        llmModel: data.llmModel || "",
-        llmToken: data.llmToken || "",
-        scorerEndpoint: data.scorerEndpoint || "",
-        scorerToken: data.scorerToken || "",
-        otelEndpoint: data.otelEndpoint || "",
-        otelHeaders: data.otelHeaders || "",
-      };
-    }
-    return {
-      mode: LLM,
-      autoScan: autoScan,
-      enabled: enabled,
-      llmEndpoint: data.endpoint || "",
-      llmModel: data.model || "",
-      llmToken: data.token || "",
-      scorerEndpoint: "",
-      scorerToken: "",
+    const scanMode = scanModeOf(data);
+    const fields = data.mode === LLM || data.mode === SCORER
+      ? {
+          mode: data.mode,
+          llmEndpoint: data.llmEndpoint || "",
+          llmModel: data.llmModel || "",
+          llmToken: data.llmToken || "",
+          scorerEndpoint: data.scorerEndpoint || "",
+          scorerToken: data.scorerToken || "",
+        }
+      : {
+          mode: LLM,
+          llmEndpoint: data.endpoint || "",
+          llmModel: data.model || "",
+          llmToken: data.token || "",
+          scorerEndpoint: "",
+          scorerToken: "",
+        };
+    return Object.assign(fields, {
+      scanMode: scanMode,
       otelEndpoint: data.otelEndpoint || "",
       otelHeaders: data.otelHeaders || "",
-    };
+    });
   }
 
   function autoEnabled(stored) {
-    const data = stored || {};
-    if (data.enabled === false) return false;
-    if (data.autoScan === false) return false;
-    const endpoint = activeFields(readSettings(data)).endpoint;
+    const settings = readSettings(stored);
+    if (settings.scanMode !== "automatic") return false;
+    const endpoint = activeFields(settings).endpoint;
     return Boolean(String(endpoint || "").trim());
   }
 
@@ -186,8 +190,9 @@
       llmToken: settings.llmToken,
       scorerEndpoint: settings.scorerEndpoint,
       scorerToken: settings.scorerToken,
-      autoScan: settings.autoScan !== false,
-      enabled: settings.enabled !== false,
+      scanMode: settings.scanMode,
+      autoScan: settings.scanMode === "automatic",
+      enabled: settings.scanMode !== "off",
       otelEndpoint: settings.otelEndpoint || "",
       otelHeaders: settings.otelHeaders || "",
     };
@@ -197,6 +202,23 @@
     'A page goes out as one chat prompt. The reply is {"scores":[...]}, one number per passage. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL.';
   const SCORER_HELP =
     "A page goes out as one list of passages. The reply is an array, one result per passage, and the passages are scored together.";
+  const PASSAGE_LIMIT = (function () {
+    try {
+      if (typeof module === "object" && module.exports) return require("./limit.js").TAB_LIMIT;
+    } catch (error) {}
+    if (globalThis.AILens && globalThis.AILens.TAB_LIMIT) return globalThis.AILens.TAB_LIMIT;
+    return 48;
+  })();
+  const SCAN_HELP = {
+    off: "Pages are left alone. Nothing is sent.",
+    manual: "Nothing is sent until you press Score this page.",
+    automatic: "A visible page is scored on its own. This tab sends at most " + PASSAGE_LIMIT + " passages a minute.",
+  };
+  const TAGLINE = {
+    off: "Off. Pages are left alone.",
+    manual: "Scores this page when you ask.",
+    automatic: "Scores pages you open.",
+  };
   const CONTENT_FILES = ["src/extract.js", "src/marks.js", "src/trace.js", "src/content.js"];
   const CONTENT_CSS = ["src/overlay.css"];
 
@@ -257,9 +279,7 @@
     const resultNode = document.getElementById("result");
     const modelRow = document.getElementById("model-row");
     const helpNode = document.getElementById("mode-help");
-    const autoBox = document.getElementById("auto-scan");
-    const enabledBox = document.getElementById("enabled");
-    const switchLabel = document.getElementById("switch-label");
+    const scanHelp = document.getElementById("scan-help");
     const tagline = document.getElementById("tagline");
     const offNote = document.getElementById("off-note");
     const panel = document.getElementById("panel");
@@ -279,24 +299,26 @@
 
     function paint() {
       const active = activeFields(settings);
-      const on = settings.enabled !== false;
+      const scanMode = settings.scanMode === "off" || settings.scanMode === "automatic" ? settings.scanMode : "manual";
+      settings.scanMode = scanMode;
       if (endpointInput) endpointInput.value = active.endpoint;
       if (tokenInput) tokenInput.value = active.token;
       if (modelInput) modelInput.value = active.model;
       if (modelRow) modelRow.hidden = settings.mode === SCORER;
       if (helpNode) helpNode.textContent = settings.mode === SCORER ? SCORER_HELP : LLM_HELP;
-      if (autoBox) autoBox.checked = settings.autoScan !== false;
-      if (enabledBox) enabledBox.checked = on;
-      if (switchLabel) switchLabel.textContent = on ? "On" : "Off";
-      if (tagline) tagline.textContent = on ? "Scores this page" : "Off. Pages are left alone.";
-      if (offNote) offNote.hidden = on;
-      if (pageButton) pageButton.disabled = !on;
+      if (scanHelp) scanHelp.textContent = SCAN_HELP[scanMode];
+      if (tagline) tagline.textContent = TAGLINE[scanMode];
+      if (offNote) offNote.hidden = scanMode !== "off";
+      if (pageButton) pageButton.disabled = scanMode === "off";
       if (otelEndpointInput) otelEndpointInput.value = settings.otelEndpoint || "";
       if (otelHeadersInput) otelHeadersInput.value = settings.otelHeaders || "";
       if (tracePanel && settings.otelEndpoint) tracePanel.open = true;
-      document.body.classList.toggle("is-off", !on);
+      document.body.classList.toggle("is-off", scanMode === "off");
       document.querySelectorAll('input[name="mode"]').forEach((radio) => {
         radio.checked = radio.value === settings.mode;
+      });
+      document.querySelectorAll('input[name="scan"]').forEach((radio) => {
+        radio.checked = radio.value === scanMode;
       });
     }
 
@@ -346,22 +368,15 @@
       });
     });
 
-    if (autoBox) {
-      autoBox.addEventListener("change", () => {
+    document.querySelectorAll('input[name="scan"]').forEach((radio) => {
+      radio.addEventListener("change", () => {
+        if (!radio.checked) return;
         capture();
-        settings.autoScan = autoBox.checked;
-        chromeApi.storage.local.set(toStored(settings));
-      });
-    }
-
-    if (enabledBox) {
-      enabledBox.addEventListener("change", () => {
-        capture();
-        settings.enabled = enabledBox.checked;
+        settings.scanMode = radio.value === "off" || radio.value === "automatic" ? radio.value : "manual";
         paint();
         chromeApi.storage.local.set(toStored(settings));
       });
-    }
+    });
 
     if (otelEndpointInput) otelEndpointInput.addEventListener("change", persistTrace);
     if (otelHeadersInput) otelHeadersInput.addEventListener("change", persistTrace);
@@ -373,7 +388,7 @@
     if (pageButton && chromeApi.tabs) {
       let scanInFlight = false;
       pageButton.addEventListener("click", () => {
-        if (scanInFlight || settings.enabled === false) return;
+        if (scanInFlight || settings.scanMode === "off") return;
         scanInFlight = true;
         resultNode.classList.add("waiting");
         resultNode.textContent = "Scoring";
@@ -410,5 +425,6 @@
     autoEnabled: autoEnabled,
     LLM_HELP: LLM_HELP,
     SCORER_HELP: SCORER_HELP,
+    SCAN_HELP: SCAN_HELP,
   };
 });
