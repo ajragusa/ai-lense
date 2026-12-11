@@ -181,9 +181,7 @@ def _fields(result):
         fields["segments"] = segments
     confidence = _passage_confidence(segments) if segments else None
     if confidence is None:
-        direct = _number(
-            result.get("confidence") if isinstance(result, dict) else None
-        )
+        direct = _number(result.get("confidence") if isinstance(result, dict) else None)
         if direct is not None:
             confidence = round(_unit(direct), 3)
     if confidence is not None:
@@ -1307,10 +1305,42 @@ def _FloatInput(inner):
     return FloatInput(inner)
 
 
+def _remote_code_allowed(model_id):
+    """Run published checkpoint code, or code that is already a local directory.
+
+    Any other Hugging Face repo id stays off until SCORER_TRUST_REMOTE_CODE is set.
+    """
+    flag = os.environ.get("SCORER_TRUST_REMOTE_CODE", "").strip().lower()
+    if flag in ("1", "true", "yes"):
+        return True
+    if model_id and os.path.exists(model_id):
+        return True
+    return model_id == DEFAULT_MODEL
+
+
+_remote_warned = set()
+
+
+def _pretrained_options(model_id):
+    options = {}
+    if _remote_code_allowed(model_id):
+        options["trust_remote_code"] = True
+    elif model_id not in _remote_warned:
+        _remote_warned.add(model_id)
+        logger.warning(
+            "remote model code stays off for %s; set SCORER_TRUST_REMOTE_CODE=1 after reviewing it",
+            model_id,
+        )
+    revision = os.environ.get("SCORER_REVISION", "").strip()
+    if revision:
+        options["revision"] = revision
+    return options
+
+
 def _load_smaug(model_id, device):
     from transformers import AutoModel, AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
+    tokenizer = AutoTokenizer.from_pretrained(model_id, **_pretrained_options(model_id))
     if tokenizer.pad_token_id is None and tokenizer.eos_token_id is not None:
         tokenizer.pad_token = tokenizer.eos_token
     # Time the kernels before the 15 GiB weights are resident. A probe that runs
@@ -1355,6 +1385,7 @@ def _load_smaug(model_id, device):
 
 def _from_pretrained(auto_model, model_id):
     # Strings, so picking a dtype does not import torch. Transformers maps them.
+    base = _pretrained_options(model_id)
     options = (
         {"dtype": "bfloat16", "low_cpu_mem_usage": True},
         {"torch_dtype": "bfloat16", "low_cpu_mem_usage": True},
@@ -1364,8 +1395,10 @@ def _from_pretrained(auto_model, model_id):
     )
     last = None
     for extra in options:
+        kwargs = dict(base)
+        kwargs.update(extra)
         try:
-            return auto_model.from_pretrained(model_id, trust_remote_code=True, **extra)
+            return auto_model.from_pretrained(model_id, **kwargs)
         except TypeError as exc:
             message = str(exc).lower()
             if "unexpected keyword" not in message and "unrecognized" not in message:

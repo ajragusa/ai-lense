@@ -712,6 +712,109 @@ test("a tab stops sending after its passage budget is spent", async () => {
   assert.equal(bodies.length, 2);
 });
 
+test("a capped page keeps its score and names the rate limit", async () => {
+  const listeners = [];
+  const marks = require("../src/marks.js");
+  const code = fs.readFileSync(path.join(__dirname, "..", "src", "content.js"), "utf8");
+  const nodeA = { isConnected: true };
+  const nodeB = { isConnected: true };
+  const context = {
+    chrome: {
+      runtime: {
+        onMessage: { addListener(fn) { listeners.push(fn); } },
+        sendMessage(message) {
+          if (message.type === "score-passages") {
+            return Promise.resolve([
+              { kind: "score", ai: 0.25 },
+              { kind: "reason", reason: "rate limit" },
+            ]);
+          }
+          return Promise.resolve();
+        },
+      },
+    },
+    document: { visibilityState: "visible", addEventListener() {}, removeEventListener() {} },
+    AILens: {
+      collect() {
+        return [
+          { id: "a", text: "Alpha passage is long enough to score on its own today.", node: nodeA },
+          { id: "b", text: "Beta passage is long enough to score on its own today.", node: nodeB },
+        ];
+      },
+      paintLikely() {},
+      pageShare: marks.pageShare,
+      scoreLabel: marks.scoreLabel,
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(code, context);
+  let replied = null;
+  listeners[0]({ type: "scan" }, {}, (response) => { replied = response; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(replied.percent, 25);
+  assert.equal(replied.reason, "75% Human, rate limit");
+});
+
+test("automatic scanning retries a capped passage after the pause", async () => {
+  const listeners = [];
+  const messages = [];
+  const marks = require("../src/marks.js");
+  const code = fs.readFileSync(path.join(__dirname, "..", "src", "content.js"), "utf8");
+  let now = 1_000_000;
+  const pending = [];
+  const node = { isConnected: true };
+  const document = {
+    visibilityState: "visible",
+    addEventListener() {},
+    removeEventListener() {},
+    defaultView: {
+      setTimeout(fn, ms) {
+        pending.push({ fn: fn, at: now + ms });
+        return pending.length;
+      },
+      clearTimeout(id) {
+        if (pending[id - 1]) pending[id - 1].fn = null;
+      },
+    },
+  };
+  const context = {
+    Date: { now() { return now; } },
+    chrome: {
+      runtime: {
+        onMessage: { addListener(fn) { listeners.push(fn); } },
+        sendMessage(message) {
+          messages.push(message);
+          if (message.type === "auto-scan-state") return Promise.resolve({ enabled: true, extension: true });
+          if (message.type === "score-passages") {
+            return Promise.resolve(message.texts.map(() => ({ kind: "reason", reason: "rate limit" })));
+          }
+          return Promise.resolve();
+        },
+      },
+    },
+    document: document,
+    AILens: {
+      collect() { return [{ id: "block-0", text: "Hello from the article body.", node: node }]; },
+      freshPassages: marks.freshPassages,
+      paintLikely() {},
+      pageShare() { return { percent: null }; },
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(code, context);
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  const sent = () => messages.filter((message) => message.type === "score-passages").length;
+  assert.equal(sent(), 1);
+  assert.equal(pending.length, 1);
+  now += 15000;
+  const due = pending.filter((item) => item.fn && item.at <= now);
+  due.forEach((item) => item.fn());
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent(), 2);
+});
+
 test("automatic scanning pauses after a rate limit", async () => {
   const listeners = [];
   const messages = [];

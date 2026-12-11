@@ -7,7 +7,7 @@ AI Lens is a Chrome extension plus a separate Python scorer. The extension does 
 ## Layout
 
 - `src/` and `manifest.json` are the unpacked extension.
-- `scorer/` is `python -m scorer.server`. It listens on `0.0.0.0:8787`.
+- `scorer/` is `python -m scorer.server`. It listens on `127.0.0.1:8787` unless `SCORER_HOST` and `SCORER_PORT` say otherwise.
 - `test/` is the Node suite. `scorer/tests/` is the Python suite.
 - [README.md](README.md) is the extension guide. [docs/deployment.md](docs/deployment.md) is how each model is deployed.
 - [docs/plan.md](docs/plan.md) is a historical checklist. The running limits are in the deployment guide.

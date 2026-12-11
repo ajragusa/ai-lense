@@ -11,9 +11,29 @@
   const SKIP = "nav, header, footer, aside, pre, code, script, style, noscript, button, textarea, input, select, [contenteditable='true'], .reflist, .refbegin, .navbox, .vertical-navbox, #toc, .mw-editsection, table, [role='navigation'], [role='banner'], [role='contentinfo'], [role='button']";
   const BLOCK = "p, blockquote, li, div";
 
+  function shown(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (node.hidden) return false;
+    const view = node.ownerDocument && node.ownerDocument.defaultView;
+    if (!view || typeof view.getComputedStyle !== "function") return true;
+    let style = null;
+    try {
+      style = view.getComputedStyle(node);
+    } catch (error) {
+      return true;
+    }
+    if (!style) return true;
+    if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return false;
+    return true;
+  }
+
   function clean(node) {
     const clone = node.cloneNode(true);
-    for (const skipped of clone.querySelectorAll(SKIP)) skipped.remove();
+    const live = [node].concat([...node.querySelectorAll("*")]);
+    const copied = [clone].concat([...clone.querySelectorAll("*")]);
+    for (let index = copied.length - 1; index >= 1; index -= 1) {
+      if (!shown(live[index]) || copied[index].matches(SKIP)) copied[index].remove();
+    }
     return clone.textContent.replace(/\s+/g, " ").trim();
   }
 
@@ -22,7 +42,7 @@
     function visit(node) {
       if (!node || node.nodeType !== 1) return false;
       if (node.id === "ai-lens-overlay" || node.id === "ai-lens-badge") return false;
-      if (node.matches(SKIP)) return false;
+      if (node.matches(SKIP) || !shown(node)) return false;
       let childHit = false;
       for (const child of node.children) {
         if (visit(child)) childHit = true;
@@ -43,6 +63,7 @@
     if (tweets.length > 0) {
       const passages = [];
       for (const node of tweets) {
+        if (!shown(node)) continue;
         const text = clean(node);
         if (text.length === 0) continue;
         passages.push({ id: "tweet-" + passages.length, text: text, node: node });

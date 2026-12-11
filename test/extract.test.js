@@ -45,6 +45,23 @@ test("article fixture keeps the lead and drops chrome", () => {
   assert.equal(passages.length, 2);
 });
 
+test("hidden text and a password field stay on the page", () => {
+  const document = new JSDOM(`<!doctype html><body>
+    <p>The council met on Tuesday and approved the budget in a short public session.</p>
+    <div style="display:none"><p>The recovery code is hidden in this block and must not be sent.</p></div>
+    <p hidden>This collapsed note is long enough to be a passage and must not be sent.</p>
+    <p>Visible lead <span style="display:none">plus a concealed recovery code that must not be sent</span> and the rest of the sentence stays.</p>
+    <input type="password" value="hunter2-secret-value-that-must-not-be-sent">
+  </body>`).window.document;
+  const passages = extract(document);
+  const text = joined(passages);
+  assert.equal(text.includes("The council met"), true);
+  assert.equal(text.includes("Visible lead"), true);
+  assert.equal(text.includes("recovery code"), false);
+  assert.equal(text.includes("collapsed note"), false);
+  assert.equal(text.includes("hunter2"), false);
+});
+
 test("a page without an article still scores its paragraphs", () => {
   const document = new JSDOM(`<!doctype html><body>
     <header><p>A header line that is long enough to be a passage and must be skipped.</p></header>

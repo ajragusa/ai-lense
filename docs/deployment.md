@@ -13,7 +13,7 @@ Pick one model below and follow that section. A chat model is **Your LLM** in th
 | [Mesmer 4B](#deploy-mesmer-4b) | `scorer/` on port `8787` | Same Custom Scorer URL |
 | [Smaug-AI-Text-Detector-E4B](#deploy-smaug) | `scorer/` on port `8787` | Same Custom Scorer URL |
 
-The scorer listens on `0.0.0.0` port `8787` and speaks HTTP. There is no bind address, no port variable, and no TLS inside the process. Put a firewall and an HTTPS proxy in front of it before anything other than localhost can open that port. One process loads one detector. Restart it with a different `SCORER_FORWARD` and `MODEL_PATH` to change models. The extension stores the chat settings and the scorer settings separately, so switching the popup does not erase the other URL.
+The scorer listens on `127.0.0.1` port `8787` and speaks HTTP. `SCORER_HOST` and `SCORER_PORT` change that bind. There is no TLS inside the process. Put an HTTPS proxy in front of it before any client other than localhost can open the port, and leave `SCORER_HOST` unset unless that proxy is on another machine. One process loads one detector. Restart it with a different `SCORER_FORWARD` and `MODEL_PATH` to change models. The extension stores the chat settings and the scorer settings separately, so switching the popup does not erase the other URL.
 
 ## Extension
 
@@ -207,7 +207,7 @@ The pure PyTorch gated-delta recurrence is a Python loop of small triangular sol
 
 ## Deploy Smaug
 
-Smaug is `abacusai/Smaug-AI-Text-Detector-E4B`. It labels every sentence human, AI-assisted, or AI-generated, then labels the whole passage. The weights are Apache License 2.0. This repository does not ship them. Startup runs the Python files published in that Hugging Face repo (`trust_remote_code`). Read those files before you point the process at the repo.
+Smaug is `abacusai/Smaug-AI-Text-Detector-E4B`. It labels every sentence human, AI-assisted, or AI-generated, then labels the whole passage. The weights are Apache License 2.0. This repository does not ship them. Startup runs the Python files published with that checkpoint, and the same for a model directory already on disk. Another Hugging Face repo is not executed unless `SCORER_TRUST_REMOTE_CODE=1`. `SCORER_REVISION` pins the snapshot you reviewed. Read those files before you set the flag.
 
 `MODEL_PATH` is the repo id or a local folder. The repo id is the default when `MODEL_PATH` is unset and `SCORER_FORWARD=smaug`. A local folder whose `config.json` has `model_type` `ai_text_detector` is inferred as Smaug when `SCORER_FORWARD` is unset. An explicit `SCORER_FORWARD` wins over the path, so `SCORER_FORWARD=llama` loads a GGUF path even when the name contains `smaug`.
 
@@ -242,6 +242,10 @@ If the GPU has less than 18 GiB free, the model stays on the CPU. `SMAUG_DEVICE`
 | Variable | Default | Applies |
 | --- | --- | --- |
 | `SCORER_TOKEN` | empty, and then every request is 401 | All backends |
+| `SCORER_HOST` | `127.0.0.1` | All backends. `0.0.0.0` listens on every interface |
+| `SCORER_PORT` | `8787` | All backends. A whole number from 1 through 65535 |
+| `SCORER_REVISION` | unset | Smaug snapshot pin passed to the loader |
+| `SCORER_TRUST_REMOTE_CODE` | off | `1`, `true`, or `yes` runs code from a Hugging Face repo other than the published Smaug checkpoint |
 | `MODEL_PATH` | Mesmer or Smaug repo id when `SCORER_FORWARD` selects one. Required for a GGUF | All backends |
 | `SCORER_FORWARD` | Inferred from the path: `.gguf`, a Smaug `model_type` of `ai_text_detector`, or a Mesmer config that contains `detector` | `llama`, `gguf`, `curvature`, `mesmer`, `smaug` |
 | `SCORER_WORKERS` | CPU count capped at 4, or 1 when the GGUF is on GPU | GGUF only. Logged and ignored for Mesmer and Smaug |
