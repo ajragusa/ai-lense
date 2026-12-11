@@ -108,7 +108,11 @@ def _segments(raw):
         label = segment.get("label")
         start = segment.get("start")
         end = segment.get("end")
-        if not isinstance(label, str) or isinstance(start, bool) or isinstance(end, bool):
+        if (
+            not isinstance(label, str)
+            or isinstance(start, bool)
+            or isinstance(end, bool)
+        ):
             continue
         if not isinstance(start, int) or not isinstance(end, int) or end <= start:
             continue
@@ -125,11 +129,15 @@ def _fields(result):
     if not isinstance(share, dict):
         share = {}
     fields = {
-        "verdict": result.get("verdict") if isinstance(result.get("verdict"), str) else None,
+        "verdict": (
+            result.get("verdict") if isinstance(result.get("verdict"), str) else None
+        ),
         "share": {
             "human": _unit(share.get("human", 0.0)),
             "ai_assisted": _unit(share.get("ai_assisted", share.get("assisted", 0.0))),
-            "ai_generated": _unit(share.get("ai_generated", share.get("generated", 0.0))),
+            "ai_generated": _unit(
+                share.get("ai_generated", share.get("generated", 0.0))
+            ),
         },
     }
     segments = _segments(result.get("segments"))
@@ -169,7 +177,9 @@ def _absorb_short(text, groups):
                 groups = [(start, following[1])] + groups[2:]
             else:
                 previous = groups[index - 1]
-                groups = groups[: index - 1] + [(previous[0], end)] + groups[index + 1 :]
+                groups = (
+                    groups[: index - 1] + [(previous[0], end)] + groups[index + 1 :]
+                )
             changed = True
             break
     return groups
@@ -208,8 +218,8 @@ def _chunks(text):
     current = [spans[0]]
     for span_range in spans[1:]:
         start = current[0][0]
-        have = word_count(text[start:current[-1][1]])
-        proposed = word_count(text[start:span_range[1]])
+        have = word_count(text[start : current[-1][1]])
+        proposed = word_count(text[start : span_range[1]])
         if have >= MIN_WORDS and proposed > CHUNK_WORDS:
             groups.append((start, current[-1][1]))
             current = [span_range]
@@ -250,7 +260,11 @@ def _count_weak_generated_as_human(result):
     segments = _segments(result.get("segments"))
     if not segments or segments[0].get("label") != "ai_generated":
         return result
-    segment = {"label": "human", "start": segments[0]["start"], "end": segments[0]["end"]}
+    segment = {
+        "label": "human",
+        "start": segments[0]["start"],
+        "end": segments[0]["end"],
+    }
     adjusted = dict(result)
     adjusted["verdict"] = "Human"
     adjusted["share"] = {"human": 1.0, "ai_assisted": 0.0, "ai_generated": 0.0}
@@ -304,8 +318,16 @@ def _placed_segments(start, end, text, result):
                 placed.append(item)
         if placed:
             return placed
-    item = {"label": _majority_label(result.get("share") if isinstance(result, dict) else {}), "start": start, "end": end}
-    confidences = [segment["confidence"] for segment in segments if "confidence" in segment]
+    item = {
+        "label": _majority_label(
+            result.get("share") if isinstance(result, dict) else {}
+        ),
+        "start": start,
+        "end": end,
+    }
+    confidences = [
+        segment["confidence"] for segment in segments if "confidence" in segment
+    ]
     if confidences:
         item["confidence"] = sum(confidences) / len(confidences)
     return [item]
@@ -321,7 +343,9 @@ def _combine(text, parts):
     truncated = False
     for start, end, result in parts:
         weight = (end - start) / total
-        part_share = result.get("share") if isinstance(result.get("share"), dict) else {}
+        part_share = (
+            result.get("share") if isinstance(result.get("share"), dict) else {}
+        )
         share["human"] += weight * _unit(part_share.get("human", 0.0))
         share["ai_assisted"] += weight * _unit(
             part_share.get("ai_assisted", part_share.get("assisted", 0.0))
@@ -352,7 +376,10 @@ def _has_share(result):
     share = result.get("share")
     if not isinstance(share, dict):
         return False
-    return any(key in share for key in ("human", "ai_assisted", "assisted", "ai_generated", "generated"))
+    return any(
+        key in share
+        for key in ("human", "ai_assisted", "assisted", "ai_generated", "generated")
+    )
 
 
 def _unreliable(result):
@@ -376,10 +403,14 @@ class SmaugForward:
         self.device = str(next(self.model.parameters()).device)
         self.batch_size = batch_size
         self.compute = getattr(self.model, "smaug_compute", "bf16")
-        self.model_name = os.path.basename(str(model).rstrip("/")) or "Smaug-AI-Text-Detector-E4B"
+        self.model_name = (
+            os.path.basename(str(model).rstrip("/")) or "Smaug-AI-Text-Detector-E4B"
+        )
         self.workers = 1
         if chosen == "cpu" and requested is None:
-            logger.info("Smaug stays on CPU; the GPU is missing or has under 18 GiB free")
+            logger.info(
+                "Smaug stays on CPU; the GPU is missing or has under 18 GiB free"
+            )
 
     def run(self, text):
         return self.run_many([text])[0]
@@ -419,7 +450,9 @@ class SmaugForward:
         if not _unreliable(result) and _should_resplit(text, result):
             parts = []
             for start, end in _chunks(text):
-                part = self.model.analyze(text[start:end], self.tokenizer, batch_size=self.batch_size)
+                part = self.model.analyze(
+                    text[start:end], self.tokenizer, batch_size=self.batch_size
+                )
                 if _unreliable(part):
                     parts = []
                     break
@@ -436,7 +469,12 @@ class SmaugForward:
 
     def _score_kept(self, texts, keep, scored):
         """One window batch for the page, then one more if any passage has to be split."""
-        first = _analyze_many(self.model, self.tokenizer, [texts[index] for index in keep], self.batch_size)
+        first = _analyze_many(
+            self.model,
+            self.tokenizer,
+            [texts[index] for index in keep],
+            self.batch_size,
+        )
         resplit = []
         for index, result in zip(keep, first):
             if not _unreliable(result) and _should_resplit(texts[index], result):
@@ -464,16 +502,24 @@ class SmaugForward:
         originals = dict(resplit)
         for index, bucket in grouped.items():
             if any(_unreliable(part) for _start, _end, part in bucket):
-                scored[index] = _scored_result(_count_weak_generated_as_human(originals[index]))
+                scored[index] = _scored_result(
+                    _count_weak_generated_as_human(originals[index])
+                )
                 continue
             combined = _combine(texts[index], bucket)
-            scored[index] = _scored_result(combined if combined is not None else originals[index])
+            scored[index] = _scored_result(
+                combined if combined is not None else originals[index]
+            )
 
 
 def _can_batch(model):
     """The published detector exposes window geometry. Test doubles do not."""
     config = getattr(model, "config", None)
-    if config is None or not hasattr(config, "window_tokens") or not hasattr(config, "scoring_params"):
+    if (
+        config is None
+        or not hasattr(config, "window_tokens")
+        or not hasattr(config, "scoring_params")
+    ):
         return False
     analyze = getattr(model, "analyze", None)
     glob = getattr(analyze, "__globals__", None)
@@ -481,7 +527,9 @@ def _can_batch(model):
         glob = getattr(analyze.__func__, "__globals__", None)
     if not isinstance(glob, dict):
         return False
-    return all(name in glob for name in ("norm_text", "decode_prepared", "prepare", "LABELS"))
+    return all(
+        name in glob for name in ("norm_text", "decode_prepared", "prepare", "LABELS")
+    )
 
 
 def _window_units(token_ids, step, stride):
@@ -507,14 +555,19 @@ def _tail_attention_masks(encoder, tokens, padding):
     import torch
 
     try:
-        from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
+        from transformers.masking_utils import (
+            create_causal_mask,
+            create_sliding_window_causal_mask,
+        )
     except Exception:
         return padding
     weight = getattr(getattr(encoder, "embed_tokens", None), "weight", None)
     config = getattr(encoder, "config", None)
     if weight is None or config is None:
         return padding
-    dummy = torch.empty(tokens.shape[0], tokens.shape[1], 1, dtype=weight.dtype, device=tokens.device)
+    dummy = torch.empty(
+        tokens.shape[0], tokens.shape[1], 1, dtype=weight.dtype, device=tokens.device
+    )
     kwargs = {
         "config": config,
         "inputs_embeds": dummy,
@@ -545,7 +598,9 @@ def _encoder_hiddens(encoder, prepared):
     import torch
     from transformers.cache_utils import KVSharingDict
 
-    if not hasattr(encoder, "layers") or not hasattr(encoder, "first_kv_shared_layer_idx"):
+    if not hasattr(encoder, "layers") or not hasattr(
+        encoder, "first_kv_shared_layer_idx"
+    ):
         return None
     states = []
     for tokens, masks, tail in prepared:
@@ -555,8 +610,12 @@ def _encoder_hiddens(encoder, prepared):
         per_layer_inputs = None
         if getattr(encoder, "hidden_size_per_layer_input", None):
             per_layer_inputs = encoder.get_per_layer_inputs(tokens, inputs_embeds)
-            per_layer_inputs = encoder.project_per_layer_inputs(inputs_embeds, per_layer_inputs)
-        position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device).unsqueeze(0)
+            per_layer_inputs = encoder.project_per_layer_inputs(
+                inputs_embeds, per_layer_inputs
+            )
+        position_ids = torch.arange(
+            inputs_embeds.shape[1], device=inputs_embeds.device
+        ).unsqueeze(0)
         position_embeddings = {
             layer_type: encoder.rotary_emb(inputs_embeds, position_ids, layer_type)
             for layer_type in encoder.unique_layer_types
@@ -578,13 +637,15 @@ def _encoder_hiddens(encoder, prepared):
         layer_type = encoder.config.layer_types[index]
         for state in states:
             if index == encoder.first_kv_shared_layer_idx:
-                hidden, per_layer_inputs, position_embeddings, masks = encoder._maybe_slice_kv_shared_inputs(
-                    state["hidden"],
-                    state["per_layer_inputs"],
-                    state["position_embeddings"],
-                    state["masks"],
-                    state["tail"],
-                    cache=None,
+                hidden, per_layer_inputs, position_embeddings, masks = (
+                    encoder._maybe_slice_kv_shared_inputs(
+                        state["hidden"],
+                        state["per_layer_inputs"],
+                        state["position_embeddings"],
+                        state["masks"],
+                        state["tail"],
+                        cache=None,
+                    )
                 )
                 state["hidden"] = hidden
                 state["per_layer_inputs"] = per_layer_inputs
@@ -632,7 +693,10 @@ def _forward_length_groups(model, sequence_groups, device, phi):
         ):
             hiddens = _encoder_hiddens(encoder, prepared)
         if hiddens is None:
-            return [_forward_windows(model, sequences, device, phi) for sequences in sequence_groups]
+            return [
+                _forward_windows(model, sequences, device, phi)
+                for sequences in sequence_groups
+            ]
         scored = []
         for hidden, tail in zip(hiddens, tails):
             if hidden.shape[1] != tail:
@@ -661,7 +725,11 @@ def _forward_windows(model, sequences, device, phi):
     token_head = getattr(model, "token_head", None)
     window_head = getattr(model, "window_head", None)
     with torch.inference_mode():
-        if encoder is not None and isinstance(token_head, torch.nn.Linear) and isinstance(window_head, torch.nn.Linear):
+        if (
+            encoder is not None
+            and isinstance(token_head, torch.nn.Linear)
+            and isinstance(window_head, torch.nn.Linear)
+        ):
             tail = max(1, (tokens.shape[1] - 1) // 2)
             hidden = encoder(
                 input_ids=tokens,
@@ -705,9 +773,14 @@ def _token_probs_many(model, tokenizer, texts, batch_size):
     totals = []
     for ids, offsets in encoded:
         rows = max(0, len(ids) - 1)
-        totals.append((np.zeros((rows, 3)), np.zeros((rows, 3)), np.zeros((rows, 1)), offsets))
+        totals.append(
+            (np.zeros((rows, 3)), np.zeros((rows, 3)), np.zeros((rows, 1)), offsets)
+        )
     if not jobs:
-        return [(tot / np.maximum(cnt, 1), pri / np.maximum(cnt, 1), off) for tot, pri, cnt, off in totals]
+        return [
+            (tot / np.maximum(cnt, 1), pri / np.maximum(cnt, 1), off)
+            for tot, pri, cnt, off in totals
+        ]
     share = torch.linspace(0, 1, config.num_share_buckets, device=device)
     phi = torch.stack(
         [
@@ -848,9 +921,16 @@ def choose_smaug_runtime(samples, mem_available=None):
         seconds = float(seconds)
         threads = int(threads)
         previous = best.get(kind)
-        if previous is None or seconds < previous[0] or (seconds == previous[0] and threads > previous[1]):
+        if (
+            previous is None
+            or seconds < previous[0]
+            or (seconds == previous[0] and threads > previous[1])
+        ):
             best[kind] = (seconds, threads)
-    chosen = choose_smaug_compute(tuple((kind, seconds) for kind, (seconds, _threads) in best.items()), mem_available)
+    chosen = choose_smaug_compute(
+        tuple((kind, seconds) for kind, (seconds, _threads) in best.items()),
+        mem_available,
+    )
     picked = best.get(chosen)
     return chosen, None if picked is None else picked[1]
 
@@ -922,11 +1002,19 @@ def measure_runtime_samples(kinds=PROBE_KINDS):
         bf16_left = left.to(torch.bfloat16)
         bf16_weight = weight.to(torch.bfloat16)
         if "bf16" in wanted:
-            samples.append(("bf16", count, _best_seconds(lambda: F.linear(bf16_left, bf16_weight))))
+            samples.append(
+                ("bf16", count, _best_seconds(lambda: F.linear(bf16_left, bf16_weight)))
+            )
         if "fp32" in wanted:
             # Same bf16 weights, fp32 multiply. This is the fast kernel where bf16 is emulated.
             samples.append(
-                ("fp32", count, _best_seconds(lambda: F.linear(bf16_left.float(), bf16_weight.float())))
+                (
+                    "fp32",
+                    count,
+                    _best_seconds(
+                        lambda: F.linear(bf16_left.float(), bf16_weight.float())
+                    ),
+                )
             )
         if quantized is not None:
             samples.append(("int8", count, _best_seconds(lambda: quantized(left))))
@@ -1116,7 +1204,9 @@ def _quantize_module(model):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)
         warnings.simplefilter("ignore", UserWarning)
-        torch.ao.quantization.quantize_dynamic(model, {torch.nn.Linear}, dtype=torch.qint8, inplace=True)
+        torch.ao.quantization.quantize_dynamic(
+            model, {torch.nn.Linear}, dtype=torch.qint8, inplace=True
+        )
 
 
 def _quantize_linears(model):
@@ -1182,7 +1272,9 @@ def _load_smaug(model_id, device):
         import torch
 
         requested = _requested_compute()
-        samples = measure_runtime_samples(PROBE_KINDS if requested is None else (requested,))
+        samples = measure_runtime_samples(
+            PROBE_KINDS if requested is None else (requested,)
+        )
         if requested is None:
             compute, threads = choose_smaug_runtime(samples, _mem_available())
         else:
@@ -1195,7 +1287,10 @@ def _load_smaug(model_id, device):
             torch.set_num_threads(threads)
         logger.info(
             "Smaug compute probe %s chosen %s%s",
-            " ".join("%s@%s=%.0fms" % (kind, count, seconds * 1000) for kind, count, seconds in samples),
+            " ".join(
+                "%s@%s=%.0fms" % (kind, count, seconds * 1000)
+                for kind, count, seconds in samples
+            ),
             compute,
             "" if threads is None else "@%s" % threads,
         )

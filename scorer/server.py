@@ -20,7 +20,17 @@ logger = logging.getLogger("ai-lens-scorer")
 
 
 class ScoreOutcome:
-    def __init__(self, status, payload, result_name, token_count, ai, raw, forward_ms, recorded=False):
+    def __init__(
+        self,
+        status,
+        payload,
+        result_name,
+        token_count,
+        ai,
+        raw,
+        forward_ms,
+        recorded=False,
+    ):
         self.status = status
         self.payload = payload
         self.result_name = result_name
@@ -55,7 +65,9 @@ def _not_enough(token_count):
 
 
 def _context_exceeded():
-    return ScoreOutcome(400, {"reason": "passage exceeds context"}, "error", None, None, None, None)
+    return ScoreOutcome(
+        400, {"reason": "passage exceeds context"}, "error", None, None, None, None
+    )
 
 
 def _busy():
@@ -165,9 +177,13 @@ class Metrics:
         self.scores = []
         self.e2e_ms = []
         self.forward_ms = []
-        self._counter = meter.create_counter("ai_lens_score_requests") if meter else None
+        self._counter = (
+            meter.create_counter("ai_lens_score_requests") if meter else None
+        )
         self._e2e = meter.create_histogram("ai_lens_score_e2e_ms") if meter else None
-        self._forward = meter.create_histogram("ai_lens_score_forward_ms") if meter else None
+        self._forward = (
+            meter.create_histogram("ai_lens_score_forward_ms") if meter else None
+        )
         self._spread = meter.create_histogram("ai_lens_score_ai") if meter else None
 
     def record(self, result_name, ai, e2e_ms, forward_ms):
@@ -281,9 +297,13 @@ def _stream_score(handler, score):
 def _annotate(span, app, outcome):
     span.set_attribute("result", outcome.result_name)
     span.set_attribute("model", app.model_name)
-    span.set_attribute("token_count", 0 if outcome.token_count is None else outcome.token_count)
+    span.set_attribute(
+        "token_count", 0 if outcome.token_count is None else outcome.token_count
+    )
     if outcome.result_name == "bulk":
-        span.set_attribute("passage_count", 0 if outcome.token_count is None else outcome.token_count)
+        span.set_attribute(
+            "passage_count", 0 if outcome.token_count is None else outcome.token_count
+        )
     elif outcome.result_name in ("score", "not enough to score"):
         span.set_attribute("passage_count", 1)
     if outcome.ai is not None:
@@ -334,7 +354,9 @@ def _score_one(app, text, record):
             outcome = decide(text, app.forward)
         except Exception as exc:
             logger.error("forward failed")
-            outcome = ScoreOutcome(500, {"reason": "error"}, "error", None, None, None, None)
+            outcome = ScoreOutcome(
+                500, {"reason": "error"}, "error", None, None, None, None
+            )
             mark_error(span, exc)
         _annotate(span, app, outcome)
     if record:
@@ -351,13 +373,17 @@ def _score_batch(app, texts):
                 raise RuntimeError("batch length")
         except Exception as exc:
             logger.error("forward failed")
-            failed = ScoreOutcome(500, {"reason": "error"}, "error", None, None, None, None)
+            failed = ScoreOutcome(
+                500, {"reason": "error"}, "error", None, None, None, None
+            )
             mark_error(span, exc)
             _annotate(span, app, failed)
             for _ in texts:
                 _record(app, failed, started)
             return [failed for _ in texts]
-        _annotate(span, app, ScoreOutcome(200, None, "bulk", len(texts), None, None, None))
+        _annotate(
+            span, app, ScoreOutcome(200, None, "bulk", len(texts), None, None, None)
+        )
     elapsed = (time.perf_counter() - started) * 1000
     outcomes = [_from_scored(item, elapsed) for item in scored]
     for outcome in outcomes:
@@ -424,13 +450,17 @@ def make_handler(app):
 
         def _dispatch(self, parent):
             if self.path.split("?", 1)[0] != "/score":
-                return ScoreOutcome(404, {"reason": "not found"}, "error", None, None, None, None)
+                return ScoreOutcome(
+                    404, {"reason": "not found"}, "error", None, None, None, None
+                )
             try:
                 declared = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 declared = 0
             if declared <= 0:
-                return ScoreOutcome(400, {"reason": "bad request"}, "error", None, None, None, None)
+                return ScoreOutcome(
+                    400, {"reason": "bad request"}, "error", None, None, None, None
+                )
             if declared > MAX_BODY:
                 # A body just over the limit is drained so the client can read the 413.
                 # A huge Content-Length is dropped instead of being buffered.
@@ -438,20 +468,37 @@ def make_handler(app):
                     self.rfile.read(declared)
                 else:
                     self.close_connection = True
-                return ScoreOutcome(413, {"reason": "body too large"}, "error", None, None, None, None)
+                return ScoreOutcome(
+                    413, {"reason": "body too large"}, "error", None, None, None, None
+                )
             if not bearer_ok(self.headers.get("Authorization"), app.token):
-                return ScoreOutcome(401, {"reason": "unauthorized"}, "unauthorized", None, None, None, None)
+                return ScoreOutcome(
+                    401,
+                    {"reason": "unauthorized"},
+                    "unauthorized",
+                    None,
+                    None,
+                    None,
+                    None,
+                )
             try:
                 with span("read", content_length=declared):
                     raw = self.rfile.read(declared)
                     passages = _passages(json.loads(raw.decode("utf-8")))
             except (json.JSONDecodeError, KeyError, TypeError, UnicodeDecodeError):
-                return ScoreOutcome(400, {"reason": "bad request"}, "error", None, None, None, None)
+                return ScoreOutcome(
+                    400, {"reason": "bad request"}, "error", None, None, None, None
+                )
             if isinstance(passages, str):
                 early = _without_model(app.forward, passages)
                 if early is not None:
                     return early
-                return _stream_score(self, lambda: _gated(app, lambda: _score_one(app, passages, record=False)))
+                return _stream_score(
+                    self,
+                    lambda: _gated(
+                        app, lambda: _score_one(app, passages, record=False)
+                    ),
+                )
             ready = []
             pending_at = []
             pending_texts = []
@@ -622,7 +669,11 @@ def _env_flag(name):
 
 def _load_model(model_path):
     from scorer.forward import ForwardPool, LlamaForward, MesmerForward
-    from scorer.forward import gpu_device_present, gpu_offload_supported, resolve_gpu_layers
+    from scorer.forward import (
+        gpu_device_present,
+        gpu_offload_supported,
+        resolve_gpu_layers,
+    )
 
     kind = _forward_kind(model_path)
     if kind == "mesmer":
@@ -651,12 +702,19 @@ def _load_model(model_path):
         workers = 1
         gpu_layers = 0
         if os.environ.get("SCORER_WORKERS", "").strip():
-            logger.info("SCORER_WORKERS is ignored for Smaug; one copy scores a request")
+            logger.info(
+                "SCORER_WORKERS is ignored for Smaug; one copy scores a request"
+            )
     else:
-        gpu_layers = resolve_gpu_layers(_optional_int("SCORER_GPU_LAYERS"), gpu_offload_supported(), gpu_device_present())
+        gpu_layers = resolve_gpu_layers(
+            _optional_int("SCORER_GPU_LAYERS"),
+            gpu_offload_supported(),
+            gpu_device_present(),
+        )
         workers, threads = _worker_settings(gpu_resident=gpu_layers != 0)
         forwards = [
-            LlamaForward(model_path, n_threads=threads, n_gpu_layers=gpu_layers) for _ in range(workers)
+            LlamaForward(model_path, n_threads=threads, n_gpu_layers=gpu_layers)
+            for _ in range(workers)
         ]
         forward = forwards[0] if workers == 1 else ForwardPool(forwards)
     return forward, workers, gpu_layers

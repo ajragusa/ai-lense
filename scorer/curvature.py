@@ -2,6 +2,7 @@ import math
 
 import numpy as np
 
+
 def _stats(logits, label):
     peak = max(logits)
     shifted = [value - peak for value in logits]
@@ -63,14 +64,18 @@ def curvature_matrix(logits, labels):
         probs = weights / total
         span = end - start
         mean[start:end] = np.sum(probs * log_probs, axis=1, dtype=np.float64)
-        second[start:end] = np.sum(probs * log_probs * log_probs, axis=1, dtype=np.float64)
+        second[start:end] = np.sum(
+            probs * log_probs * log_probs, axis=1, dtype=np.float64
+        )
         observed[start:end] = log_probs[np.arange(span), chosen[start:end]]
     variance = second - mean * mean
     np.maximum(variance, 0.0, out=variance)
     total_variance = float(variance.sum())
     if not math.isfinite(total_variance) or total_variance <= 0:
         return 0.0
-    return float((float(observed.sum()) - float(mean.sum())) / math.sqrt(total_variance))
+    return float(
+        (float(observed.sum()) - float(mean.sum())) / math.sqrt(total_variance)
+    )
 
 
 def ai_from_raw(raw):
