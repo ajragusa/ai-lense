@@ -20,18 +20,24 @@
     return Math.max(0, Math.min(100, Math.round(Number(confidence) * 100)));
   }
 
-  function scoreLabel(percent, confidence) {
-    const value = Math.max(0, Math.min(100, Math.round(Number(percent))));
-    const sure = confidencePercent(confidence);
-    if (sure != null) {
-      if (value >= 70) return "AI Generated " + sure + "% confidence";
-      if (value > 50) return "AI Assisted " + sure + "% confidence";
-      return "Human Written " + sure + "% confidence";
-    }
-    if (value >= 70) return value + "% AI";
-    if (value > 50) return "AI Assisted";
-    return (100 - value) + "% Human";
+function knownVerdict(verdict) {
+  if (verdict === "Human" || verdict === "Mixed" || verdict === "AI") return verdict;
+  return null;
+}
+
+function scoreLabel(percent, confidence, verdict) {
+  const value = Math.max(0, Math.min(100, Math.round(Number(percent))));
+  const sure = confidencePercent(confidence);
+  if (sure != null || knownVerdict(verdict)) {
+    const tail = sure == null ? "" : " " + sure + "% confidence";
+    if (value >= 70) return "AI Generated" + tail;
+    if (value > 50) return "AI Assisted" + tail;
+    return "Human Written" + tail;
   }
+  if (value >= 70) return value + "% AI";
+  if (value > 50) return "AI Assisted";
+  return (100 - value) + "% Human";
+}
 
   function scoreBand(ai) {
     const percent = Math.round(Number(ai) * 100);
@@ -102,6 +108,11 @@
     let mixedBand = false;
     let confidenceWeight = 0;
     let confidenceChars = 0;
+    let smaugCount = 0;
+    let pageVerdict = null;
+    let mixedVerdict = false;
+    const bandWeight = { green: 0, yellow: 0, red: 0 };
+    const bandChars = { green: 0, yellow: 0, red: 0 };
     const list = passages || [];
     list.forEach((passage, index) => {
       const weight = passage && passage.text ? passage.text.length : 0;
@@ -116,9 +127,18 @@
       const nextBand = scoreBand(result.ai);
       if (band == null) band = nextBand;
       else if (band !== nextBand) mixedBand = true;
-      if (typeof result.confidence === "number" && Number.isFinite(result.confidence)) {
+      const verdict = knownVerdict(result.verdict);
+      const hasConfidence = typeof result.confidence === "number" && Number.isFinite(result.confidence);
+      if (verdict || hasConfidence) smaugCount += 1;
+      if (verdict) {
+        if (pageVerdict == null) pageVerdict = verdict;
+        else if (pageVerdict !== verdict) mixedVerdict = true;
+      }
+      if (hasConfidence) {
         confidenceWeight += weight * result.confidence;
         confidenceChars += weight;
+        bandWeight[nextBand] += weight * result.confidence;
+        bandChars[nextBand] += weight;
       }
     });
     const coverage = totalChars === 0 ? 0 : scoredChars / totalChars;
@@ -132,8 +152,21 @@
     if (notEnoughPage(results, list.length)) share.reason = "not enough to score";
     if (scoredChars === 0 || coverage < MIN_PAGE_COVERAGE) return share;
     share.percent = Math.round((weighted / scoredChars) * 100);
-    if (!mixedBand && confidenceChars > 0 && confidenceChars === scoredChars) {
+    const allSmaug = scoredCount > 0 && smaugCount === scoredCount;
+    if (!mixedBand && confidenceChars > 0 && (confidenceChars === scoredChars || allSmaug)) {
       share.confidence = confidenceWeight / confidenceChars;
+    }
+    if (share.confidence == null && allSmaug && (share.percent === 0 || share.percent === 100)) {
+      const dominant = share.percent >= 70 ? "red" : "green";
+      if (bandChars[dominant] > 0) {
+        share.confidence = bandWeight[dominant] / bandChars[dominant];
+      } else if (pageVerdict && !mixedVerdict) {
+        share.verdict = pageVerdict;
+      } else {
+        share.verdict = share.percent >= 70 ? "AI" : "Human";
+      }
+    } else if (share.confidence == null && allSmaug && !mixedBand && pageVerdict && !mixedVerdict) {
+      share.verdict = pageVerdict;
     }
     return share;
   }
@@ -147,12 +180,12 @@
     return true;
   }
 
-  function badgeView(percent, confidence) {
+  function badgeView(percent, confidence, verdict) {
     if (percent == null || !Number.isFinite(Number(percent))) {
       return { text: "", color: "#1e7a3a", label: "" };
     }
     const value = Math.max(0, Math.min(100, Math.round(Number(percent))));
-    const label = scoreLabel(value, confidence);
+    const label = scoreLabel(value, confidence, verdict);
     const sure = confidencePercent(confidence);
     if (value >= 70) return { text: (sure != null ? sure : value) + "%", color: "#8c2f2a", label: label };
     if (value > 50) return { text: "AI", color: "#8a6a00", label: label };
@@ -226,7 +259,7 @@
     mark.className = "ai-lens-mark " + scoreBand(result.ai);
     mark.dataset.passageId = passage.id;
     mark.dataset.kind = "score";
-    mark.textContent = scoreLabel(Math.round(result.ai * 100), result.confidence);
+    mark.textContent = scoreLabel(Math.round(result.ai * 100), result.confidence, result.verdict);
     if (passage.node && passage.node.getBoundingClientRect) {
       const rect = passage.node.getBoundingClientRect();
       const view = document.defaultView;
@@ -308,7 +341,7 @@
       badge.title = "not enough to score";
     } else {
       badge.className = "ai-lens-badge " + shareBand(share.percent);
-      badge.textContent = scoreLabel(share.percent, share.confidence);
+      badge.textContent = scoreLabel(share.percent, share.confidence, share.verdict);
       const scored = share.scoredCount || 0;
       badge.title = scored + " scored passage" + (scored === 1 ? "" : "s");
     }

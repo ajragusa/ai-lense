@@ -109,9 +109,9 @@ if (typeof importScripts === "function") {
     return _pendingExport;
   }
 
-  function showPageBadge(chromeApi, tabId, percent, reason, confidence) {
+  function showPageBadge(chromeApi, tabId, percent, reason, confidence, verdict) {
     if (tabId == null || !chromeApi.action || !chromeApi.action.setBadgeText) return;
-    const view = marksApi().badgeView(percent, confidence);
+    const view = marksApi().badgeView(percent, confidence, verdict);
     chromeApi.action.setBadgeText({ text: view.text, tabId: tabId });
     if (chromeApi.action.setBadgeBackgroundColor) {
       chromeApi.action.setBadgeBackgroundColor({ color: view.color, tabId: tabId });
@@ -267,7 +267,7 @@ if (typeof importScripts === "function") {
       }
       if (message.type === "page-badge") {
         const tabId = _sender && _sender.tab ? _sender.tab.id : undefined;
-        showPageBadge(chromeApi, tabId, message.percent, message.reason, message.confidence);
+        showPageBadge(chromeApi, tabId, message.percent, message.reason, message.confidence, message.verdict);
       }
     });
     if (chromeApi.storage && chromeApi.storage.onChanged) {

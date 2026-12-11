@@ -138,6 +138,15 @@ test("a Smaug chip names the lean and the confidence", () => {
   assert.equal(overlay.children[1].classList.contains("yellow"), true);
   assert.equal(overlay.children[2].textContent, "AI Generated 99% confidence");
   assert.equal(overlay.children[2].classList.contains("red"), true);
+  const held = paintLikely(document, passages, [
+    { kind: "score", ai: 0, verdict: "Human" },
+    { kind: "score", ai: 0, confidence: 0.937, verdict: "Human" },
+    { kind: "score", ai: 1, confidence: 0.97, verdict: "AI" },
+  ]);
+  assert.equal(held.children[0].textContent, "Human Written");
+  assert.equal(held.children[0].classList.contains("green"), true);
+  assert.equal(held.children[1].textContent, "Human Written 94% confidence");
+  assert.equal(held.children[2].textContent, "AI Generated 97% confidence");
 });
 
 test("every numeric score is chipped and highlighted in its band", () => {
@@ -291,6 +300,29 @@ test("the page badge is the length-weighted average score", () => {
   );
   assert.equal(mixed.percent, 50);
   assert.equal(Object.hasOwn(mixed, "confidence"), false);
+  assert.equal(Object.hasOwn(mixed, "verdict"), false);
+  const rewritten = pageShare(
+    [{ text: humanBlock }, { text: humanBlock }],
+    [
+      { kind: "score", ai: 0, verdict: "Human" },
+      { kind: "score", ai: 0, verdict: "Human" },
+    ]
+  );
+  assert.equal(rewritten.percent, 0);
+  assert.equal(Object.hasOwn(rewritten, "confidence"), false);
+  assert.equal(rewritten.verdict, "Human");
+  assert.equal(scoreLabel(0, null, "Human"), "Human Written");
+  assert.equal(scoreLabel(0, 0.937, "Human"), "Human Written 94% confidence");
+  const mostlyHuman = pageShare(
+    [{ text: "h".repeat(10000) }, { text: "a".repeat(40) }],
+    [
+      { kind: "score", ai: 0, verdict: "Human" },
+      { kind: "score", ai: 1, confidence: 0.97, verdict: "AI" },
+    ]
+  );
+  assert.equal(mostlyHuman.percent, 0);
+  assert.equal(mostlyHuman.verdict, "Human");
+  assert.equal(scoreLabel(mostlyHuman.percent, mostlyHuman.confidence, mostlyHuman.verdict), "Human Written");
   assert.equal(scoreLabel(25), "75% Human");
   assert.equal(scoreLabel(28), "72% Human");
   assert.equal(scoreLabel(50), "50% Human");
@@ -334,6 +366,8 @@ test("the page badge is the length-weighted average score", () => {
   assert.equal(document.getElementById("ai-lens-badge").textContent, "90% Human");
   paintBadge(document, { percent: 0, confidence: 0.92, scoredCount: 2 });
   assert.equal(document.getElementById("ai-lens-badge").textContent, "Human Written 92% confidence");
+  paintBadge(document, { percent: 0, verdict: "Human", scoredCount: 1 });
+  assert.equal(document.getElementById("ai-lens-badge").textContent, "Human Written");
   assert.equal(document.getElementById("ai-lens-badge").classList.contains("green"), true);
   paintBadge(document, { percent: 100, confidence: 0.986, scoredCount: 1 });
   assert.equal(document.getElementById("ai-lens-badge").textContent, "AI Generated 99% confidence");
