@@ -1,5 +1,9 @@
 {
   "name": "ai-lens",
+  "version": "0.1.0",
+  "description": "Chrome extension that scores the passages on the page you have open with your own model endpoint.",
+  "license": "MIT",
+  "author": "Andrew Ragusa",
   "private": true,
   "scripts": {
     "test": "node --test"

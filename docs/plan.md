@@ -1,5 +1,9 @@
 # Extension plan
 
+This file is the historical implementation checklist. It is not the install guide. Load the extension from the README. Run the scorer from [deployment](deployment.md). Some limits below were the original targets. The process that ships uses a 1 MiB body cap and a 60 token minimum, as [deployment](deployment.md) describes.
+
+Copyright Andrew Ragusa 2027.
+
 The extension lets you point Chrome at your own model endpoint and see an AI score on the passages of the page you have open. A news article, a blog, and an X timeline use the same path. This file is the checklist. It does not include the extension.
 
 A result is one of two records.
