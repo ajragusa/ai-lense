@@ -13,6 +13,7 @@
   let running = false;
   let queued = false;
   let queuedForce = false;
+  let quietUntil = 0;
 
   function beginSpan(name, parent, attributes) {
     try {
@@ -87,8 +88,8 @@
       passages.push({ text: row.text, node: node });
       results.push(row.result);
     }
-    if (typeof lens.pageShare !== "function") return { percent: null };
-    return lens.pageShare(passages, results);
+    if (typeof lens.pageShare !== "function") return withLimit({ percent: null });
+    return withLimit(lens.pageShare(passages, results));
   }
 
   function publish() {
@@ -185,6 +186,21 @@
     return response;
   }
 
+  function holdForLimit(results) {
+    if (!Array.isArray(results)) return;
+    if (results.some((row) => row && row.reason === "rate limit")) quietUntil = Date.now() + 15000;
+  }
+
+  function withLimit(share) {
+    if (!share || share.percent != null) return share;
+    for (const row of scores.values()) {
+      if (row.result && row.result.reason === "rate limit") {
+        return Object.assign({}, share, { reason: "rate limit" });
+      }
+    }
+    return share;
+  }
+
   function finishQueue() {
     running = false;
     if (!queued) return;
@@ -196,6 +212,7 @@
 
   function kick(force) {
     if (!extensionOn) return;
+    if (!force && Date.now() < quietUntil) return;
     if (running) {
       queued = true;
       if (force) queuedForce = true;
@@ -246,6 +263,7 @@
         }
       } finally {
         if (force || armed) publish();
+        holdForLimit(rows);
         shipSpans([
           extractRecord,
           selectRecord,
@@ -335,6 +353,7 @@
         try {
           publish();
         } catch (error) {}
+        holdForLimit(rows);
         shipSpans([
           extractRecord,
           closeSpan(paintSpan, { result: resultKind(rows) }),

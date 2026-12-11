@@ -19,6 +19,7 @@ const {
   autoEnabled,
   LLM_HELP,
   SCORER_HELP,
+  SCAN_HELP,
 } = require("../src/popup.js");
 const { handleScoreText, handleScoreTexts, listen: listenWorker } = require("../src/background.js");
 const listenForScore = listenWorker;
@@ -100,33 +101,54 @@ test("a saved endpoint from the previous build loads into Your LLM", () => {
   assert.equal(settings.scorerEndpoint, "");
 });
 
-test("automatic scanning is on unless it is turned off, the extension is off, or the URL is empty", () => {
-  assert.equal(readSettings({}).autoScan, true);
-  assert.equal(readSettings({}).enabled, true);
-  assert.equal(readSettings({ autoScan: false }).autoScan, false);
-  assert.equal(readSettings({ enabled: false }).enabled, false);
-  assert.equal(autoEnabled({ endpoint: "http://127.0.0.1:9/score" }), true);
-  assert.equal(autoEnabled({ mode: "llm", llmEndpoint: "http://127.0.0.1:9/score" }), true);
-  assert.equal(autoEnabled({ autoScan: false, mode: "llm", llmEndpoint: "http://127.0.0.1:9/score" }), false);
-  assert.equal(autoEnabled({ enabled: false, mode: "llm", llmEndpoint: "http://127.0.0.1:9/score" }), false);
+test("manual is the default, and a saved automatic choice stays automatic", () => {
+  assert.equal(readSettings({}).scanMode, "manual");
+  assert.equal(readSettings({ enabled: false }).scanMode, "off");
+  assert.equal(readSettings({ autoScan: true }).scanMode, "automatic");
+  assert.equal(readSettings({ scanMode: "manual", autoScan: true }).scanMode, "manual");
+  assert.equal(autoEnabled({ endpoint: "http://127.0.0.1:9/score" }), false);
+  assert.equal(autoEnabled({ mode: "llm", llmEndpoint: "http://127.0.0.1:9/score" }), false);
+  assert.equal(autoEnabled({ autoScan: true, mode: "llm", llmEndpoint: "http://127.0.0.1:9/score" }), true);
+  assert.equal(autoEnabled({ scanMode: "automatic", mode: "llm", llmEndpoint: "http://127.0.0.1:9/score" }), true);
+  assert.equal(autoEnabled({ scanMode: "off", mode: "llm", llmEndpoint: "http://127.0.0.1:9/score" }), false);
   assert.equal(autoEnabled({}), false);
   assert.equal(autoEnabled({ mode: "scorer", scorerEndpoint: "" }), false);
-  assert.equal(autoEnabled({ mode: "scorer", scorerEndpoint: "http://127.0.0.1:9/score" }), true);
+  assert.equal(autoEnabled({ scanMode: "automatic", mode: "scorer", scorerEndpoint: "http://127.0.0.1:9/score" }), true);
+  assert.match(SCAN_HELP.manual, /Score this page/);
+  assert.match(SCAN_HELP.automatic, /48 passages/);
+  assert.match(SCAN_HELP.off, /Nothing is sent/);
 });
 
-test("the automatic scan checkbox stores on and off", () => {
-  const stored = { llmEndpoint: "http://llm.example/v1/chat/completions", autoScan: false };
+function chooseScan(document, window, mode) {
+  const radio = document.querySelector('input[name="scan"][value="' + mode + '"]');
+  radio.checked = true;
+  radio.dispatchEvent(new window.Event("change", { bubbles: true }));
+}
+
+test("the scan control stores off, manual, and automatic", () => {
+  const stored = { mode: "llm", llmEndpoint: "http://llm.example/v1/chat/completions" };
   const dom = popupDom();
   const document = dom.window.document;
   bindPopup(document, memoryChrome(stored));
-  const box = document.getElementById("auto-scan");
-  assert.equal(box.checked, false);
-  box.checked = true;
-  box.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  assert.equal(document.querySelector('input[name="scan"][value="manual"]').checked, true);
+  assert.equal(document.getElementById("scan-help").textContent, SCAN_HELP.manual);
+  chooseScan(document, dom.window, "automatic");
+  assert.equal(stored.scanMode, "automatic");
   assert.equal(stored.autoScan, true);
-  box.checked = false;
-  box.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  assert.equal(stored.enabled, true);
+  assert.equal(document.getElementById("tagline").textContent, "Scores pages you open.");
+  chooseScan(document, dom.window, "off");
+  assert.equal(stored.scanMode, "off");
   assert.equal(stored.autoScan, false);
+  assert.equal(stored.enabled, false);
+  assert.equal(document.body.classList.contains("is-off"), true);
+  assert.equal(document.getElementById("score-page").disabled, true);
+  chooseScan(document, dom.window, "manual");
+  assert.equal(stored.scanMode, "manual");
+  assert.equal(stored.autoScan, false);
+  assert.equal(stored.enabled, true);
+  assert.equal(document.getElementById("score-page").disabled, false);
+  assert.equal(stored.llmEndpoint, "http://llm.example/v1/chat/completions");
 });
 
 test("a page share sets the toolbar badge for that tab", () => {
@@ -152,17 +174,20 @@ test("a page share sets the toolbar badge for that tab", () => {
   listener({ type: "page-badge", percent: null, reason: "not enough to score" }, { tab: { id: 4 } }, () => {});
   assert.equal(badges[6].text, "");
   assert.equal(badges[8].title, "AI Lens not enough to score");
+  listener({ type: "page-badge", percent: null, reason: "rate limit" }, { tab: { id: 4 } }, () => {});
+  assert.equal(badges[9].text, "");
+  assert.equal(badges[11].title, "AI Lens rate limit");
   listener({ type: "page-badge", percent: 0, confidence: 0.92 }, { tab: { id: 4 } }, () => {});
-  assert.equal(badges[9].text, "92%");
-  assert.equal(badges[10].color, "#1e7a3a");
-  assert.equal(badges[11].title, "AI Lens Human Written 92% confidence");
+  assert.equal(badges[12].text, "92%");
+  assert.equal(badges[13].color, "#1e7a3a");
+  assert.equal(badges[14].title, "AI Lens Human Written 92% confidence");
   listener({ type: "page-badge", percent: 100, confidence: 0.986 }, { tab: { id: 4 } }, () => {});
-  assert.equal(badges[12].text, "99%");
-  assert.equal(badges[14].title, "AI Lens AI Generated 99% confidence");
+  assert.equal(badges[15].text, "99%");
+  assert.equal(badges[17].title, "AI Lens AI Generated 99% confidence");
 });
 
-test("the worker tells open pages when automatic scanning changes", async () => {
-  const stored = { mode: "llm", llmEndpoint: "http://127.0.0.1:9/score" };
+test("the worker tells open pages when the scan mode changes", async () => {
+  const stored = { mode: "llm", llmEndpoint: "http://127.0.0.1:9/score", scanMode: "automatic" };
   const sent = [];
   let onMessage;
   let onChanged;
@@ -187,16 +212,16 @@ test("the worker tells open pages when automatic scanning changes", async () => 
     assert.equal(pending, true);
   });
   assert.deepEqual(state, { enabled: true, extension: true });
-  stored.autoScan = false;
-  onChanged({ autoScan: { newValue: false } }, "local");
+  stored.scanMode = "manual";
+  onChanged({ scanMode: { newValue: "manual" } }, "local");
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(sent, [
     { id: 4, message: { type: "auto-scan", enabled: false, extension: true } },
     { id: 9, message: { type: "auto-scan", enabled: false, extension: true } },
   ]);
   sent.length = 0;
-  stored.enabled = false;
-  onChanged({ enabled: { newValue: false } }, "local");
+  stored.scanMode = "off";
+  onChanged({ scanMode: { newValue: "off" } }, "local");
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(sent, [
     { id: 4, message: { type: "auto-scan", enabled: false, extension: false } },
@@ -251,7 +276,8 @@ test("the popup explains itself and has no passage box", () => {
   assert.match(about.textContent, /AI Generated 99% confidence/);
   assert.match(about.textContent, /Advanced/);
   assert.match(about.textContent, /not enough to score/);
-  assert.match(about.textContent, /Scan pages automatically/);
+  assert.match(about.textContent, /Manual is the default/);
+  assert.match(about.textContent, /48 passages a minute/);
   assert.match(about.textContent, /Authorization: Bearer/);
   assert.match(about.textContent, /Custom Scorer/);
   assert.match(about.textContent, /list of passages/);
@@ -265,8 +291,8 @@ test("the popup explains itself and has no passage box", () => {
   assert.equal(about.hidden, true);
 });
 
-test("turning AI Lens off stores the switch and does not scan", async () => {
-  const stored = { mode: "llm", llmEndpoint: "http://127.0.0.1:9/score" };
+test("turning AI Lens off stores the mode and does not scan", async () => {
+  const stored = { mode: "llm", llmEndpoint: "http://127.0.0.1:9/score", scanMode: "manual" };
   const chromeApi = memoryChrome(stored);
   const sent = [];
   chromeApi.tabs = {
@@ -286,14 +312,13 @@ test("turning AI Lens off stores the switch and does not scan", async () => {
   const dom = popupDom();
   const document = dom.window.document;
   bindPopup(document, chromeApi);
-  const enabled = document.getElementById("enabled");
-  assert.equal(enabled.checked, true);
+  assert.equal(document.querySelector('input[name="scan"][value="manual"]').checked, true);
   assert.equal(document.getElementById("score-page").disabled, false);
   assert.equal(document.getElementById("off-note").hidden, true);
-  enabled.checked = false;
-  enabled.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  chooseScan(document, dom.window, "off");
+  assert.equal(stored.scanMode, "off");
   assert.equal(stored.enabled, false);
-  assert.equal(document.getElementById("switch-label").textContent, "Off");
+  assert.equal(document.getElementById("tagline").textContent, "Off. Pages are left alone.");
   assert.equal(document.body.classList.contains("is-off"), true);
   assert.equal(document.getElementById("off-note").hidden, false);
   assert.equal(document.getElementById("score-page").disabled, true);
@@ -633,6 +658,95 @@ test("a scan is ignored while AI Lens is off", () => {
   assert.equal(replied.reason, "AI Lens is off");
   assert.equal(replied.passages, 0);
   assert.equal(messages.some((message) => message.type === "score-passages"), false);
+});
+
+test("a tab stops sending after its passage budget is spent", async () => {
+  const texts = Array.from({ length: 49 }, (_value, index) => "Passage " + index + " is long enough to send.");
+  const bodies = [];
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    return {
+      status: 200,
+      text: async () => JSON.stringify(body.texts.map(() => ({ ai: 0.2 }))),
+    };
+  };
+  let listener;
+  const chromeApi = {
+    storage: {
+      local: {
+        get(_keys, callback) {
+          callback({
+            mode: "scorer",
+            scorerEndpoint: "http://127.0.0.1:9/score",
+            scorerToken: "secret",
+            scanMode: "manual",
+          });
+        },
+      },
+    },
+    runtime: { onMessage: { addListener(fn) { listener = fn; } } },
+  };
+  listenForScore(chromeApi, fetchImpl);
+  const first = await new Promise((resolve) => {
+    listener({ type: "score-passages", texts: texts }, { tab: { id: 4 } }, resolve);
+  });
+  assert.equal(first.length, 49);
+  assert.equal(first[47].kind, "score");
+  assert.equal(first[47].ai, 0.2);
+  assert.equal(first[48].reason, "rate limit");
+  assert.equal(bodies.length, 1);
+  assert.equal(bodies[0].texts.length, 48);
+  assert.equal(JSON.stringify(bodies).includes("Passage 48"), false);
+  const second = await new Promise((resolve) => {
+    listener({ type: "score-passages", texts: ["one more passage that should wait"] }, { tab: { id: 4 } }, resolve);
+  });
+  assert.equal(second[0].reason, "rate limit");
+  assert.equal(bodies.length, 1);
+  const other = await new Promise((resolve) => {
+    listener({ type: "score-passages", texts: ["a different tab still has room"] }, { tab: { id: 9 } }, resolve);
+  });
+  assert.equal(other[0].kind, "score");
+  assert.equal(bodies.length, 2);
+});
+
+test("automatic scanning pauses after a rate limit", async () => {
+  const listeners = [];
+  const messages = [];
+  const code = fs.readFileSync(path.join(__dirname, "..", "src", "content.js"), "utf8");
+  const document = {
+    visibilityState: "visible",
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const context = {
+    chrome: {
+      runtime: {
+        onMessage: { addListener(fn) { listeners.push(fn); } },
+        sendMessage(message) {
+          messages.push(message);
+          if (message.type === "auto-scan-state") return Promise.resolve({ enabled: true, extension: true });
+          if (message.type === "score-passages") {
+            return Promise.resolve(message.texts.map(() => ({ kind: "reason", reason: "rate limit" })));
+          }
+          return Promise.resolve();
+        },
+      },
+    },
+    document: document,
+    AILens: {
+      collect() { return [{ id: "block-0", text: "Hello from the article body.", node: {} }]; },
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(code, context);
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  const sent = () => messages.filter((message) => message.type === "score-passages").length;
+  assert.equal(sent(), 1);
+  listeners[0]({ type: "auto-scan", enabled: true, extension: true }, {}, () => {});
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent(), 1);
 });
 
 test("a handler rejection still answers the page", async () => {

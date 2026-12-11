@@ -68,43 +68,6 @@
       padding: 4px 2px;
     }
     .text-btn:hover { color: #0a5555; }
-    .switch {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-weight: 650;
-      font-size: 12px;
-      cursor: pointer;
-    }
-    .switch input {
-      position: absolute;
-      opacity: 0;
-      width: 1px;
-      height: 1px;
-    }
-    .track {
-      width: 36px;
-      height: 22px;
-      border-radius: 999px;
-      background: #d9d1c4;
-      position: relative;
-      transition: background 0.15s ease;
-    }
-    .track::after {
-      content: "";
-      position: absolute;
-      top: 3px;
-      left: 3px;
-      width: 16px;
-      height: 16px;
-      border-radius: 50%;
-      background: #fff;
-      box-shadow: 0 1px 2px rgba(28, 25, 21, 0.2);
-      transition: transform 0.15s ease;
-    }
-    .switch input:checked + .track { background: var(--teal); }
-    .switch input:checked + .track::after { transform: translateX(14px); }
-    .switch input:focus-visible + .track { outline: 2px solid var(--teal); outline-offset: 2px; }
     main, #about { padding: 2px 14px 16px; }
     fieldset { border: 0; margin: 0; padding: 0; }
     legend {
@@ -122,6 +85,7 @@
       background: #e8e1d4;
       border-radius: 12px;
     }
+    .mode-row.thirds { grid-template-columns: 1fr 1fr 1fr; }
     .mode-row label { position: relative; margin: 0; }
     .mode-row input { position: absolute; inset: 0; opacity: 0; margin: 0; }
     .mode-row span {
@@ -190,20 +154,23 @@
       outline: 2px solid #b7e0dc;
       border-color: var(--teal);
     }
-    .pref {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      margin-top: 14px;
-      padding: 10px 12px;
-      background: var(--card);
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      cursor: pointer;
-    }
-    .pref-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .pref-title { font-weight: 650; }
-    .pref-hint { color: var(--muted); font-size: 12px; }
+    #scan-modes { margin-top: 14px; }
+    #scan-modes legend {
+      position: static;
+      width: auto;
+      height: auto;
+      overflow: visible;
+      clip: auto;
+      display: block;
+      margin: 0 0 4px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: #7a7268;
+    }
+    #scan-help { margin: 8px 2px 0; color: var(--muted); font-size: 12px; }
     #off-note {
       margin: 10px 0 0;
       padding: 8px 10px;
@@ -289,16 +256,11 @@
       <span class="lens" aria-hidden="true"><i></i></span>
       <div class="brand-copy">
         <h1>AI Lens</h1>
-        <p id="tagline">Scores this page</p>
+        <p id="tagline">Scores this page when you ask.</p>
       </div>
     </div>
     <div class="mast-actions">
       <button id="about-open" class="text-btn" type="button">Help</button>
-      <label class="switch">
-        <input id="enabled" type="checkbox" checked aria-label="Turn AI Lens on or off">
-        <span class="track" aria-hidden="true"></span>
-        <span id="switch-label">On</span>
-      </label>
     </div>
   </header>
   <main id="panel">
@@ -328,17 +290,16 @@
       <label class="field" for="otel-headers">Headers</label>
       <input id="otel-headers" type="password" autocomplete="off" placeholder="Optional, key=value">
     </details>
-    <label class="pref" for="auto-scan">
-      <span class="pref-copy">
-        <span id="auto-scan-label" class="pref-title">Scan pages automatically</span>
-        <span class="pref-hint">Leave this off to score a tab only when you ask.</span>
-      </span>
-      <span class="switch">
-        <input id="auto-scan" type="checkbox" checked aria-labelledby="auto-scan-label">
-        <span class="track" aria-hidden="true"></span>
-      </span>
-    </label>
-    <p id="off-note" hidden>AI Lens is off. Pages stay unmarked until you turn it on.</p>
+    <fieldset class="modes" id="scan-modes">
+      <legend>When to score</legend>
+      <div class="mode-row thirds">
+        <label><input type="radio" name="scan" value="off"><span>Off</span></label>
+        <label><input type="radio" name="scan" value="manual" checked><span>Manual</span></label>
+        <label><input type="radio" name="scan" value="automatic"><span>Automatic</span></label>
+      </div>
+    </fieldset>
+    <p id="scan-help">Nothing is sent until you press Score this page.</p>
+    <p id="off-note" hidden>AI Lens is off. Pages stay unmarked until you choose Manual or Automatic.</p>
     <button id="score-page" class="primary" type="button">Score this page</button>
     <p id="result"></p>
   </main>
@@ -357,9 +318,9 @@
     <p>The corner badge uses the same words for the length-weighted average. A passage with no score stays out of that average and stays unmarked. When the page does not have enough text to score, the badge stays and reads not enough to score.</p>
     <p>A Smaug score names the label and the model's confidence. A human passage reads Human Written 92% confidence. An AI passage reads AI Generated 99% confidence. An assisted passage reads AI Assisted 90% confidence. The badge uses those words when the page leans one way. A mixed page keeps the share, so 25% AI still reads 75% Human.</p>
     <h3>Controls</h3>
-    <p>The On switch turns AI Lens off. Marks clear, and pages are not scored. The URL and token stay saved.</p>
-    <p>Scan pages automatically scores a visible page, including passages that show up later. A hidden tab waits until you open it. The same passage text is not sent twice.</p>
-    <p>Score this page scores the current tab once and prints the average here. It still runs when automatic scanning is off. It does nothing while AI Lens is off.</p>
+    <p>Manual is the default. Nothing on the page is sent until you press Score this page.</p>
+    <p>Automatic scores a visible page, including passages that show up later. A hidden tab waits until you open it. The same passage text is not sent twice. A tab sends at most 48 passages a minute, and the extension sends at most 120 a minute across every tab. Past that, the extra passages stay unmarked and the page reads rate limit.</p>
+    <p>Off clears the marks and sends nothing. Score this page does nothing while AI Lens is off. The URL and token stay saved.</p>
     <p>Advanced holds the mode note and the trace collector. The collector is an OpenTelemetry URL, such as http://127.0.0.1:4318. A scan then exports timing spans for the page and the score request. Leave it empty to keep that export off. Collector headers use the form key=value and go only to that URL. Passage text and the token are not included.</p>
     <h3>Your LLM</h3>
     <p>Set a chat-completions URL. Fill in Model only when the server requires a name. A page goes out as one chat prompt. The reply is {"scores":[...]}, one number per passage, in the same order. Use this with llama.cpp, Ollama, or any OpenAI-compatible URL.</p>
@@ -371,6 +332,7 @@
   </section>
   <script src="score.js"></script>
   <script src="marks.js"></script>
+  <script src="limit.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

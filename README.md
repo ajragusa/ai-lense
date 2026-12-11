@@ -17,9 +17,9 @@ The extension is loaded unpacked. It is not a Chrome Web Store listing.
 3. Choose **Load unpacked** and select this directory.
 4. Open the AI Lens popup.
 5. Choose **Your LLM** or **Custom Scorer**.
-6. Press **Score this page** on an http or https tab, or leave **Scan pages automatically** on.
+6. Leave **When to score** on **Manual**, which is the default, and press **Score this page** on an http or https tab. Choose **Automatic** only when a visible page should be scored on its own. **Off** sends nothing.
 
-Permissions in `manifest.json` are `storage`, `activeTab`, and `scripting`, plus host access to `http://*/*` and `https://*/*`. The content script is registered for those pages. Scoring runs only while the extension is on and a URL is saved. **Off** clears marks and leaves pages alone. The saved URL and token stay.
+Permissions in `manifest.json` are `storage`, `activeTab`, and `scripting`, plus host access to `http://*/*` and `https://*/*`. The content script is registered for those pages. **Manual** sends a page only when you press **Score this page**. **Automatic**, once a URL is saved, scores a visible page, including passages that show up later. **Off** clears the marks and sends nothing. The saved URL and token stay. A tab sends at most 48 passages a minute, and the extension sends at most 120 a minute across every tab. Past that, those passages stay unmarked and the popup reads rate limit.
 
 ## Privacy
 
@@ -29,7 +29,7 @@ The passage text is sent to the URL you save. The token goes out only as an `Aut
 
 ## What you see
 
-With a URL saved, a visible page is scanned on its own, including passages that show up later. Message blocks are collected as well as paragraphs, so a chat is scored in pieces instead of one short line. Each scored passage is highlighted and gets a side chip.
+In **Automatic**, once a URL is saved, a visible page is scanned on its own, including passages that show up later. Message blocks are collected as well as paragraphs, so a chat is scored in pieces instead of one short line. Each scored passage is highlighted and gets a side chip.
 
 - At 50% and under the chip is green and reads as the human share, so 25% AI is **75% Human**.
 - Above 50% and under 70% it is yellow and reads **AI Assisted**.
@@ -38,7 +38,7 @@ With a URL saved, a visible page is scanned on its own, including passages that 
 
 A passage with no score stays unmarked. Neighboring passages are joined until a block is about 160 words, and a block stops around 280, so a page of short paragraphs is scored in a few blocks instead of being skipped. The corner badge and the toolbar badge use the same words for the length-weighted average of the text that received a score, and only when that is at least half of the collected text. A couple of paragraphs do not set the badge for the rest of the page. When every passage comes back too short to score, the badge stays and reads **not enough to score**. A spinner sits in that corner, and in the popup, until the reply arrives.
 
-Uncheck **Scan pages automatically** to stop the automatic scan. **Score this page** still scores the tab once and prints that average in the popup. Switch **On** to **Off** to stop both. A hidden tab waits until you open it. The same passage text is not sent twice. **Help** in the popup explains the marks and the two modes.
+**Manual** is the default, so a page is sent only when you press **Score this page**. **Automatic** scores a visible page on its own. A hidden tab waits until you open it. The same passage text is not sent twice. **Off** stops both. **Help** in the popup explains the marks, the three settings, and the two endpoint modes.
 
 An article yields `p`, `blockquote`, `li`, and `div` text of at least 40 characters, and skips nav, code, tables, and reference lists. A page with `data-testid="tweetText"` yields those tweets only. Marks are drawn in a node outside the article.
 
