@@ -1,5 +1,10 @@
 "use strict";
 
+// proseguard-wasm-loader.js stays in this top-level importScripts list.
+// A Chrome MV3 service worker throws NetworkError if importScripts() runs
+// after the initial evaluation, and ServiceWorkerGlobalScope disallows
+// dynamic import() in both classic and module workers. A module worker
+// also cannot call importScripts(), which these classic scripts use.
 if (typeof importScripts === "function") {
   importScripts("limit.js", "trace.js", "score.js", "popup.js", "proseguard-wasm-loader.js", "proseguard.js", "client.js", "marks.js");
 }

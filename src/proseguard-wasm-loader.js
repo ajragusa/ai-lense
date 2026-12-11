@@ -2,8 +2,7 @@
  * ProseGuard Rust + WebAssembly Loader & Memory-Safe Bridge (wasm-loader.js)
  *
  * - Verifies SHA-256 digest of the WebAssembly binary via WebCrypto BEFORE instantiation.
- * - Supports both HTTP/HTTPS fetch ('/pkg/prose_guard_wasm.wasm') and zero-server offline mode
- *   via embedded verified Base64 binary.
+ * - Uses only the embedded verified Base64 binary. No network fetch.
  * - Automatic RAII-style Wasm linear memory management (`wasm_alloc` / `wasm_dealloc`).
  */
 (function (global) {
@@ -41,18 +40,7 @@
     return EXPECTED_WASM_SHA256;
   }
 
-  async function fetchOrDecodeWasmBytes() {
-    if (global.location && (global.location.protocol === 'http:' || global.location.protocol === 'https:')) {
-      try {
-        const resp = await fetch('/pkg/prose_guard_wasm.wasm', { cache: 'no-cache' });
-        if (resp.ok) {
-          const buf = await resp.arrayBuffer();
-          return { bytes: new Uint8Array(buf), source: '/pkg/prose_guard_wasm.wasm (HTTP Fetch)' };
-        }
-      } catch (_err) {
-        // Fallback to embedded verified Wasm binary
-      }
-    }
+  function embeddedWasmBytes() {
     return {
       bytes: decodeBase64ToBytes(INLINE_WASM_BASE64),
       source: 'Embedded Verified Wasm Binary (Offline / Zero-Server Mode)'
@@ -91,7 +79,7 @@
       return loadMetadata;
     }
     const t0 = performance.now();
-    const { bytes, source } = await fetchOrDecodeWasmBytes();
+    const { bytes, source } = embeddedWasmBytes();
     const actualSha256 = await sha256Hex(bytes);
 
     if (actualSha256 !== EXPECTED_WASM_SHA256) {
