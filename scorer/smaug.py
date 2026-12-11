@@ -263,6 +263,7 @@ def _count_weak_generated_as_human(result):
 
     Human and assisted segments stay as they are. The cutoff is on the
     generated label's own confidence, not a comparison with a human score.
+    That confidence stays on the human segment so the chip can name it.
     """
     confidence = _one_confidence(result)
     if confidence is None or confidence >= GENERATED_KEEP_CONFIDENCE:
@@ -270,7 +271,12 @@ def _count_weak_generated_as_human(result):
     segments = _segments(result.get("segments"))
     if not segments or segments[0].get("label") != "ai_generated":
         return result
-    segment = {"label": "human", "start": segments[0]["start"], "end": segments[0]["end"]}
+    segment = {
+        "label": "human",
+        "start": segments[0]["start"],
+        "end": segments[0]["end"],
+        "confidence": confidence,
+    }
     adjusted = dict(result)
     adjusted["verdict"] = "Human"
     adjusted["share"] = {"human": 1.0, "ai_assisted": 0.0, "ai_generated": 0.0}
