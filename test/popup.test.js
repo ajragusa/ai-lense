@@ -155,7 +155,7 @@ test("a page share sets the toolbar badge for that tab", () => {
   listener({ type: "page-badge", percent: 0, confidence: 0.92 }, { tab: { id: 4 } }, () => {});
   assert.equal(badges[9].text, "92%");
   assert.equal(badges[10].color, "#1e7a3a");
-  assert.equal(badges[11].title, "AI Lens Human Generated 92% confidence");
+  assert.equal(badges[11].title, "AI Lens Human Written 92% confidence");
   listener({ type: "page-badge", percent: 100, confidence: 0.986 }, { tab: { id: 4 } }, () => {});
   assert.equal(badges[12].text, "99%");
   assert.equal(badges[14].title, "AI Lens AI Generated 99% confidence");
@@ -212,7 +212,7 @@ test("formatResult never prints a failed call as score 0", () => {
   assert.equal(formatResult({ kind: "score", ai: 0.91 }), "91% AI");
   assert.equal(formatResult({ kind: "score", ai: 0.25 }), "75% Human");
   assert.equal(formatResult({ kind: "score", ai: 0 }), "100% Human");
-  assert.equal(formatResult({ kind: "score", ai: 0, confidence: 0.92, verdict: "Human" }), "Human Generated 92% confidence");
+  assert.equal(formatResult({ kind: "score", ai: 0, confidence: 0.92, verdict: "Human" }), "Human Written 92% confidence");
   assert.equal(formatResult({ kind: "score", ai: 1, confidence: 0.986, verdict: "AI" }), "AI Generated 99% confidence");
   assert.equal(formatResult({ kind: "unavailable", reason: "http 500" }), "unavailable");
   assert.equal(formatResult({ kind: "reason", reason: "not enough to score" }), "not enough to score");
@@ -247,7 +247,7 @@ test("the popup explains itself and has no passage box", () => {
   const about = document.getElementById("about");
   assert.equal(about.hidden, true);
   assert.match(about.textContent, /75% Human/);
-  assert.match(about.textContent, /Human Generated 92% confidence/);
+  assert.match(about.textContent, /Human Written 92% confidence/);
   assert.match(about.textContent, /AI Generated 99% confidence/);
   assert.match(about.textContent, /Advanced/);
   assert.match(about.textContent, /not enough to score/);

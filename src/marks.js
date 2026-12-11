@@ -26,7 +26,7 @@
     if (sure != null) {
       if (value >= 70) return "AI Generated " + sure + "% confidence";
       if (value > 50) return "AI Assisted " + sure + "% confidence";
-      return "Human Generated " + sure + "% confidence";
+      return "Human Written " + sure + "% confidence";
     }
     if (value >= 70) return value + "% AI";
     if (value > 50) return "AI Assisted";
