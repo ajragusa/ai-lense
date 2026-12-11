@@ -42,8 +42,8 @@ GPU_FREE_FOR_SMAUG = 18 * 1024**3
 COMPUTE_M, COMPUTE_K, COMPUTE_N = 1024, 2560, 10240
 # Switch off bf16 only when another kernel is clearly faster.
 COMPUTE_GAIN = 1.25
-# int8 stays available as SMAUG_COMPUTE=int8. The automatic probe does not use it:
-# dynamic int8 washed a confident AI passage out to human.
+# SMAUG_COMPUTE=int8 is ignored. Dynamic int8 washed a confident AI passage
+# out to human, so that setting loads the fp32 kernel instead.
 COMPUTE_KINDS = ("bf16", "fp32", "int8")
 PROBE_KINDS = ("bf16", "fp32")
 
@@ -200,7 +200,7 @@ def _split_wide(text, start, end):
 
 
 def _chunks(text):
-    """Sentence groups of 50 to 100 words. One group when that split does not exist."""
+    """Sentence groups of 50 to 90 words. One group when that split does not exist."""
     spans = _sentence_spans(text)
     if len(spans) < 2:
         return [(0, len(text))]
