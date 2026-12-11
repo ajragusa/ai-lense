@@ -34,7 +34,7 @@ In **Automatic**, once a URL is saved, a visible page is scanned on its own, inc
 - At 50% and under the chip is green and reads as the human share, so 25% AI is **75% Human**.
 - Above 50% and under 70% it is yellow and reads **AI Assisted**.
 - At 70% and above it is red and reads that share, for example **70% AI**.
-- A Smaug score names the label and the model's confidence: **Human Written 92% confidence**, **AI Assisted 90% confidence**, or **AI Generated 99% confidence**. The badge uses those words when the page leans one way. A mixed page keeps the share, so 25% AI still reads 75% Human.
+- A Smaug score names the label and the model's confidence: **Human Written 92% confidence**, **AI Assisted 90% confidence**, or **AI Generated 99% confidence**. A Smaug verdict with no confidence number still uses those words, so it does not read 100% Human. The badge uses those words when the page leans one way. A mixed page keeps the share, so 25% AI still reads 75% Human. A page that rounds to 100% human or 100% AI uses the label instead.
 
 A passage with no score stays unmarked. Neighboring passages are joined until a block is about 160 words, and a block stops around 280, so a page of short paragraphs is scored in a few blocks instead of being skipped. The corner badge and the toolbar badge use the same words for the length-weighted average of the text that received a score, and only when that is at least half of the collected text. A couple of paragraphs do not set the badge for the rest of the page. When every passage comes back too short to score, the badge stays and reads **not enough to score**. A spinner sits in that corner, and in the popup, until the reply arrives.
 

@@ -54,10 +54,33 @@ def word_count(text):
     return len(text.split())
 
 
-def _unit(value):
+def _number(value):
+    """A real number from a Python or numpy value. None when it is not one."""
+    if isinstance(value, bool) or value is None:
+        return None
     try:
         number = float(value)
     except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+def _index(value):
+    """A character offset. Numpy ints count; a fractional value does not."""
+    number = _number(value)
+    if number is None:
+        return None
+    index = int(number)
+    if index != number:
+        return None
+    return index
+
+
+def _unit(value):
+    number = _number(value)
+    if number is None:
         return 0.0
     if number < 0.0:
         return 0.0
@@ -106,20 +129,16 @@ def _segments(raw):
         if not isinstance(segment, dict):
             continue
         label = segment.get("label")
-        start = segment.get("start")
-        end = segment.get("end")
-        if (
-            not isinstance(label, str)
-            or isinstance(start, bool)
-            or isinstance(end, bool)
-        ):
+        if not isinstance(label, str):
             continue
-        if not isinstance(start, int) or not isinstance(end, int) or end <= start:
+        start = _index(segment.get("start"))
+        end = _index(segment.get("end"))
+        if start is None or end is None or end <= start:
             continue
         item = {"label": label, "start": start, "end": end}
-        confidence = segment.get("confidence")
-        if isinstance(confidence, (int, float)) and not isinstance(confidence, bool):
-            item["confidence"] = float(confidence)
+        confidence = _number(segment.get("confidence"))
+        if confidence is not None:
+            item["confidence"] = confidence
         cleaned.append(item)
     return cleaned
 
@@ -160,9 +179,15 @@ def _fields(result):
     segments = _segments(result.get("segments"))
     if segments:
         fields["segments"] = segments
-        confidence = _passage_confidence(segments)
-        if confidence is not None:
-            fields["confidence"] = confidence
+    confidence = _passage_confidence(segments) if segments else None
+    if confidence is None:
+        direct = _number(
+            result.get("confidence") if isinstance(result, dict) else None
+        )
+        if direct is not None:
+            confidence = round(_unit(direct), 3)
+    if confidence is not None:
+        fields["confidence"] = confidence
     if result.get("truncated") is True:
         fields["truncated"] = True
     return {key: value for key, value in fields.items() if value is not None}
@@ -281,14 +306,16 @@ def _count_weak_generated_as_human(result):
     segments = _segments(result.get("segments"))
     if not segments or segments[0].get("label") != "ai_generated":
         return result
+    kept = round(float(confidence), 3)
     segment = {
         "label": "human",
         "start": segments[0]["start"],
         "end": segments[0]["end"],
-        "confidence": confidence,
+        "confidence": kept,
     }
     adjusted = dict(result)
     adjusted["verdict"] = "Human"
+    adjusted["confidence"] = kept
     adjusted["share"] = {"human": 1.0, "ai_assisted": 0.0, "ai_generated": 0.0}
     adjusted["segments"] = [segment]
     return adjusted

@@ -107,6 +107,7 @@
       const message = { type: "page-badge", percent: share.percent };
       if (share && share.reason) message.reason = share.reason;
       if (share && share.confidence != null) message.confidence = share.confidence;
+      if (share && share.verdict) message.verdict = share.verdict;
       pending = chrome.runtime.sendMessage(message);
     } catch (error) {
       pending = null;
@@ -177,6 +178,7 @@
     const share = currentShare();
     const response = { passages: passages.length, percent: share.percent };
     if (share.confidence != null) response.confidence = share.confidence;
+    if (share.verdict) response.verdict = share.verdict;
     if (share.percent == null && share.scoredCount > 0 && share.totalCount > share.scoredCount) {
       response.reason = share.scoredCount + " of " + share.totalCount + " passages scored";
     } else if (share.percent == null && results.length > 0 && results.every((row) => !row || row.kind !== "score")) {

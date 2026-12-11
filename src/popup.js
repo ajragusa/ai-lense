@@ -105,13 +105,15 @@
     };
   }
 
-  function scoreLabel(percent, confidence) {
-    if (typeof module === "object" && module.exports) return require("./marks.js").scoreLabel(percent, confidence);
-    return globalThis.AILens.scoreLabel(percent, confidence);
+  function scoreLabel(percent, confidence, verdict) {
+    if (typeof module === "object" && module.exports) return require("./marks.js").scoreLabel(percent, confidence, verdict);
+    return globalThis.AILens.scoreLabel(percent, confidence, verdict);
   }
 
   function formatResult(result) {
-    if (result && result.kind === "score") return scoreLabel(Math.round(result.ai * 100), result.confidence);
+    if (result && result.kind === "score") {
+      return scoreLabel(Math.round(result.ai * 100), result.confidence, result.verdict);
+    }
     if (result && result.kind === "reason") return result.reason;
     return "unavailable";
   }
@@ -265,7 +267,9 @@
       if (!response) return { kind: "reason", reason: "no passages" };
       if (response.reason) return { kind: "reason", reason: response.reason };
       if (response.passages === 0) return { kind: "reason", reason: "no passages" };
-      if (response.percent != null) return { kind: "reason", reason: scoreLabel(response.percent, response.confidence) };
+      if (response.percent != null) {
+        return { kind: "reason", reason: scoreLabel(response.percent, response.confidence, response.verdict) };
+      }
       return null;
     } catch (error) {
       return cannotScore();

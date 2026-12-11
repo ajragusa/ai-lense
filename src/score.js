@@ -54,34 +54,70 @@ function scoreItem(item) {
   return { kind: "unavailable", reason: "no ai probability in 0..1" };
 }
 
+function smaugVerdict(payload) {
+  if (!payload || typeof payload !== "object" || typeof payload.verdict !== "string") return null;
+  const verdict = payload.verdict.trim().toLowerCase();
+  if (verdict === "human") return "Human";
+  if (verdict === "mixed") return "Mixed";
+  if (verdict === "ai") return "AI";
+  return null;
+}
+
+function smaugShape(payload) {
+  if (!payload || typeof payload !== "object") return false;
+  if (smaugVerdict(payload)) return true;
+  const share = payload.share;
+  if (share && typeof share === "object") {
+    const keys = ["human", "ai_assisted", "ai_generated", "assisted", "generated"];
+    if (keys.some((key) => share[key] != null)) return true;
+  }
+  const segments = Array.isArray(payload.segments) ? payload.segments : [];
+  return segments.some((segment) => segment && typeof segment.label === "string");
+}
+
+function unitConfidence(raw) {
+  const number = asNumber(raw);
+  if (!Number.isFinite(number)) return null;
+  if (number >= 0 && number <= 1) return number;
+  if (number > 1 && number <= 100) return number / 100;
+  return null;
+}
+
 function smaugConfidence(payload) {
-  if (!payload || typeof payload !== "object") return null;
-  const verdict = payload.verdict;
-  if (verdict !== "Human" && verdict !== "Mixed" && verdict !== "AI") return null;
-  const direct = asNumber(payload.confidence);
-  if (Number.isFinite(direct) && direct >= 0 && direct <= 1) return direct;
+  if (!smaugShape(payload)) return null;
+  const direct = unitConfidence(payload.confidence);
+  if (direct != null) return direct;
   const segments = Array.isArray(payload.segments) ? payload.segments : [];
   let weighted = 0;
   let total = 0;
+  let plain = 0;
+  let count = 0;
   for (const segment of segments) {
     if (!segment || typeof segment !== "object") continue;
-    const confidence = asNumber(segment.confidence);
-    const start = segment.start;
-    const end = segment.end;
-    if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) continue;
-    if (!Number.isInteger(start) || !Number.isInteger(end) || end <= start) continue;
-    weighted += (end - start) * confidence;
-    total += end - start;
+    const confidence = unitConfidence(segment.confidence);
+    if (confidence == null) continue;
+    const start = asNumber(segment.start != null ? segment.start : segment.char_start);
+    const end = asNumber(segment.end != null ? segment.end : segment.char_end);
+    if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+      const span = end - start;
+      weighted += span * confidence;
+      total += span;
+    } else {
+      plain += confidence;
+      count += 1;
+    }
   }
-  if (total === 0) return null;
-  return weighted / total;
+  if (total > 0) return weighted / total;
+  if (count > 0) return plain / count;
+  return null;
 }
 
 function withSmaug(record, payload) {
+  if (!smaugShape(payload)) return record;
+  const verdict = smaugVerdict(payload);
+  if (verdict) record.verdict = verdict;
   const confidence = smaugConfidence(payload);
-  if (confidence == null) return record;
-  record.verdict = payload.verdict;
-  record.confidence = confidence;
+  if (confidence != null) record.confidence = confidence;
   return record;
 }
 

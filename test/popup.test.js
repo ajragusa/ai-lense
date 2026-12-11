@@ -237,7 +237,9 @@ test("formatResult never prints a failed call as score 0", () => {
   assert.equal(formatResult({ kind: "score", ai: 0.91 }), "91% AI");
   assert.equal(formatResult({ kind: "score", ai: 0.25 }), "75% Human");
   assert.equal(formatResult({ kind: "score", ai: 0 }), "100% Human");
+  assert.equal(formatResult({ kind: "score", ai: 0, verdict: "Human" }), "Human Written");
   assert.equal(formatResult({ kind: "score", ai: 0, confidence: 0.92, verdict: "Human" }), "Human Written 92% confidence");
+  assert.equal(formatResult({ kind: "score", ai: 0, confidence: 0.937, verdict: "Human" }), "Human Written 94% confidence");
   assert.equal(formatResult({ kind: "score", ai: 1, confidence: 0.986, verdict: "AI" }), "AI Generated 99% confidence");
   assert.equal(formatResult({ kind: "unavailable", reason: "http 500" }), "unavailable");
   assert.equal(formatResult({ kind: "reason", reason: "not enough to score" }), "not enough to score");

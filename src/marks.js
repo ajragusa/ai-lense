@@ -20,13 +20,60 @@
     return Math.max(0, Math.min(100, Math.round(Number(confidence) * 100)));
   }
 
-  function scoreLabel(percent, confidence) {
+  function knownVerdict(verdict) {
+    if (verdict === "Human" || verdict === "Mixed" || verdict === "AI") return verdict;
+    return null;
+  }
+
+  function unitConfidence(raw) {
+    const number = Number(raw);
+    if (!Number.isFinite(number)) return null;
+    if (number >= 0 && number <= 1) return number;
+    if (number > 1 && number <= 100) return number / 100;
+    return null;
+  }
+
+  function segmentConfidence(segments) {
+    if (!Array.isArray(segments)) return null;
+    let weighted = 0;
+    let total = 0;
+    let plain = 0;
+    let count = 0;
+    for (const segment of segments) {
+      if (!segment) continue;
+      const confidence = unitConfidence(segment.confidence);
+      if (confidence == null) continue;
+      const start = Number(segment.start != null ? segment.start : segment.char_start);
+      const end = Number(segment.end != null ? segment.end : segment.char_end);
+      if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+        const span = end - start;
+        weighted += span * confidence;
+        total += span;
+      } else {
+        plain += confidence;
+        count += 1;
+      }
+    }
+    if (total > 0) return weighted / total;
+    if (count > 0) return plain / count;
+    return null;
+  }
+
+  function resultConfidence(result) {
+    if (!result) return null;
+    const direct = unitConfidence(result.confidence);
+    if (direct != null) return direct;
+    return segmentConfidence(result.segments);
+  }
+
+  function scoreLabel(percent, confidence, verdict) {
     const value = Math.max(0, Math.min(100, Math.round(Number(percent))));
     const sure = confidencePercent(confidence);
-    if (sure != null) {
-      if (value >= 70) return "AI Generated " + sure + "% confidence";
-      if (value > 50) return "AI Assisted " + sure + "% confidence";
-      return "Human Written " + sure + "% confidence";
+    if (sure != null || knownVerdict(verdict)) {
+      const tail = sure == null ? "" : " " + sure + "% confidence";
+      if (value >= 70) return "AI Generated" + tail;
+      if (value > 50) return "AI Assisted" + tail;
+      return "Human Written" + tail;
     }
     if (value >= 70) return value + "% AI";
     if (value > 50) return "AI Assisted";
@@ -102,6 +149,11 @@
     let mixedBand = false;
     let confidenceWeight = 0;
     let confidenceChars = 0;
+    let smaugCount = 0;
+    let pageVerdict = null;
+    let mixedVerdict = false;
+    const bandWeight = { green: 0, yellow: 0, red: 0 };
+    const bandChars = { green: 0, yellow: 0, red: 0 };
     const list = passages || [];
     list.forEach((passage, index) => {
       const weight = passage && passage.text ? passage.text.length : 0;
@@ -116,9 +168,19 @@
       const nextBand = scoreBand(result.ai);
       if (band == null) band = nextBand;
       else if (band !== nextBand) mixedBand = true;
-      if (typeof result.confidence === "number" && Number.isFinite(result.confidence)) {
-        confidenceWeight += weight * result.confidence;
+      const verdict = knownVerdict(result.verdict);
+      const confidence = resultConfidence(result);
+      const hasConfidence = confidence != null;
+      if (verdict || hasConfidence) smaugCount += 1;
+      if (verdict) {
+        if (pageVerdict == null) pageVerdict = verdict;
+        else if (pageVerdict !== verdict) mixedVerdict = true;
+      }
+      if (hasConfidence) {
+        confidenceWeight += weight * confidence;
         confidenceChars += weight;
+        bandWeight[nextBand] += weight * confidence;
+        bandChars[nextBand] += weight;
       }
     });
     const coverage = totalChars === 0 ? 0 : scoredChars / totalChars;
@@ -132,8 +194,21 @@
     if (notEnoughPage(results, list.length)) share.reason = "not enough to score";
     if (scoredChars === 0 || coverage < MIN_PAGE_COVERAGE) return share;
     share.percent = Math.round((weighted / scoredChars) * 100);
-    if (!mixedBand && confidenceChars > 0 && confidenceChars === scoredChars) {
+    const allSmaug = scoredCount > 0 && smaugCount === scoredCount;
+    if (!mixedBand && confidenceChars > 0 && (confidenceChars === scoredChars || allSmaug)) {
       share.confidence = confidenceWeight / confidenceChars;
+    }
+    if (share.confidence == null && allSmaug && (share.percent === 0 || share.percent === 100)) {
+      const dominant = share.percent >= 70 ? "red" : "green";
+      if (bandChars[dominant] > 0) {
+        share.confidence = bandWeight[dominant] / bandChars[dominant];
+      } else if (pageVerdict && !mixedVerdict) {
+        share.verdict = pageVerdict;
+      } else {
+        share.verdict = share.percent >= 70 ? "AI" : "Human";
+      }
+    } else if (share.confidence == null && allSmaug && !mixedBand && pageVerdict && !mixedVerdict) {
+      share.verdict = pageVerdict;
     }
     return share;
   }
@@ -147,12 +222,12 @@
     return true;
   }
 
-  function badgeView(percent, confidence) {
+  function badgeView(percent, confidence, verdict) {
     if (percent == null || !Number.isFinite(Number(percent))) {
       return { text: "", color: "#1e7a3a", label: "" };
     }
     const value = Math.max(0, Math.min(100, Math.round(Number(percent))));
-    const label = scoreLabel(value, confidence);
+    const label = scoreLabel(value, confidence, verdict);
     const sure = confidencePercent(confidence);
     if (value >= 70) return { text: (sure != null ? sure : value) + "%", color: "#8c2f2a", label: label };
     if (value > 50) return { text: "AI", color: "#8a6a00", label: label };
@@ -226,7 +301,7 @@
     mark.className = "ai-lens-mark " + scoreBand(result.ai);
     mark.dataset.passageId = passage.id;
     mark.dataset.kind = "score";
-    mark.textContent = scoreLabel(Math.round(result.ai * 100), result.confidence);
+    mark.textContent = scoreLabel(Math.round(result.ai * 100), resultConfidence(result), result.verdict);
     if (passage.node && passage.node.getBoundingClientRect) {
       const rect = passage.node.getBoundingClientRect();
       const view = document.defaultView;
@@ -310,7 +385,7 @@
       badge.title = held;
     } else {
       badge.className = "ai-lens-badge " + shareBand(share.percent);
-      badge.textContent = scoreLabel(share.percent, share.confidence);
+      badge.textContent = scoreLabel(share.percent, share.confidence != null ? share.confidence : resultConfidence(share), share.verdict);
       const scored = share.scoredCount || 0;
       badge.title = scored + " scored passage" + (scored === 1 ? "" : "s");
     }

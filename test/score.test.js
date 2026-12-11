@@ -107,6 +107,44 @@ test("a Smaug reply keeps its ai and its confidence", () => {
   const plain = interpret(200, JSON.stringify({ ai: 0, raw: -1.2 }));
   assert.equal(Object.hasOwn(plain, "confidence"), false);
   assert.equal(Object.hasOwn(plain, "verdict"), false);
+  const rewritten = interpret(200, JSON.stringify({
+    ai: 0,
+    raw: 0,
+    verdict: "Human",
+    share: { human: 1, ai_assisted: 0, ai_generated: 0 },
+    segments: [{ label: "human", start: 0, end: 120, confidence: 0.937 }],
+  }));
+  assert.equal(rewritten.verdict, "Human");
+  assert.equal(rewritten.confidence, 0.937);
+  const stripped = interpret(200, JSON.stringify({
+    ai: 0,
+    raw: 0,
+    verdict: "human",
+    share: { human: 1, ai_assisted: 0, ai_generated: 0 },
+    segments: [{ label: "human", start: 0, end: 120 }],
+  }));
+  assert.equal(stripped.verdict, "Human");
+  assert.equal(Object.hasOwn(stripped, "confidence"), false);
+  assert.equal(stripped.ai, 0);
+  const onSegment = interpret(200, JSON.stringify({
+    ai: 0,
+    verdict: "Human",
+    segments: [{ label: "human", start: 0, end: 80, confidence: 0.91 }],
+  }));
+  assert.equal(onSegment.verdict, "Human");
+  assert.ok(Math.abs(onSegment.confidence - 0.91) < 1e-12);
+  const offsets = interpret(200, JSON.stringify({
+    ai: 0,
+    verdict: "Human",
+    segments: [{ label: "human", char_start: 0, char_end: 40, confidence: 0.88 }],
+  }));
+  assert.ok(Math.abs(offsets.confidence - 0.88) < 1e-12);
+  const bare = interpret(200, JSON.stringify({
+    ai: 0,
+    verdict: "Human",
+    segments: [{ label: "human", confidence: 0.937 }],
+  }));
+  assert.ok(Math.abs(bare.confidence - 0.937) < 1e-12);
 });
 
 test("a body with only the short-passage reason has no ai", () => {
