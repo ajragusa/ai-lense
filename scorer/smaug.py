@@ -120,6 +120,23 @@ def _segments(raw):
     return cleaned
 
 
+def _passage_confidence(segments):
+    """Length-weighted mean of the segment confidences. None when none are set."""
+    weighted = 0.0
+    total = 0
+    for segment in segments:
+        if "confidence" not in segment:
+            continue
+        length = segment["end"] - segment["start"]
+        if length <= 0:
+            continue
+        weighted += length * _unit(segment["confidence"])
+        total += length
+    if total == 0:
+        return None
+    return round(weighted / total, 3)
+
+
 def _fields(result):
     share = result.get("share") if isinstance(result, dict) else None
     if not isinstance(share, dict):
@@ -135,6 +152,9 @@ def _fields(result):
     segments = _segments(result.get("segments"))
     if segments:
         fields["segments"] = segments
+        confidence = _passage_confidence(segments)
+        if confidence is not None:
+            fields["confidence"] = confidence
     if result.get("truncated") is True:
         fields["truncated"] = True
     return {key: value for key, value in fields.items() if value is not None}
