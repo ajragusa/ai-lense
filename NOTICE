@@ -14,3 +14,13 @@ The source in this repository does not include model weights.
 
 Those terms apply to the weights and to the remote model code. They do not
 replace the MIT License on the files in this repository.
+
+Vendored third-party component:
+- ProseGuard-ML WASM loader (src/proseguard-wasm-loader.js), by Ryan Kung /
+  Ryan Institute of Science and Technology (RIST). MIT License; see
+  proseguard-ML-LICENSE.txt. Based on the AIDetect paper
+  (RIST-CS-AI-2026-03, rist.edu.rs). The loader embeds the ProseGuard-ML
+  WebAssembly binary and verifies its SHA-256 digest before instantiation.
+  The loader file is parsed on every service-worker wake (it is in the
+  importScripts list), but the engine is only initialized and run when the
+  ProseGuard (local) popup mode is selected.

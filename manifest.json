@@ -4,6 +4,9 @@
   "version": "0.1.0",
   "description": "Score the page you have open with your own model endpoint.",
   "permissions": ["storage", "activeTab", "scripting"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
   "host_permissions": ["http://*/*", "https://*/*"],
   "content_scripts": [
     {
