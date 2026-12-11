@@ -44,6 +44,8 @@ test("proseguard mode needs no endpoint and clamps its presets", () => {
   assert.equal(autoEnabled({ mode: "proseguard", scanMode: "automatic" }), true);
   assert.equal(autoEnabled({ mode: "proseguard", scanMode: "manual" }), false);
   assert.match(PG_HELP, /locally/);
+  assert.match(PG_HELP, /timing spans only, no passage text/);
+  assert.match(PG_HELP, /Short passages are more prone to false positives/);
   // Existing modes keep their endpoint requirement.
   assert.equal(autoEnabled({ mode: "llm", llmEndpoint: "", scanMode: "automatic" }), false);
   assert.equal(autoEnabled({ mode: "scorer", scorerEndpoint: "http://127.0.0.1:9/score", scanMode: "automatic" }), true);
@@ -101,6 +103,34 @@ test("the manifest allows WASM in the extension worker", () => {
   );
   assert.match(manifest.content_security_policy.extension_pages, /wasm-unsafe-eval/);
   assert.equal(manifest.background.service_worker, "src/background.js");
+  assert.equal(manifest.background.type, undefined);
+  assert.match(manifest.description, /locally with ProseGuard/);
+});
+
+test("the release zip includes the MIT notices", () => {
+  const workflow = fs.readFileSync(
+    path.join(__dirname, "..", ".github", "workflows", "release.yml"),
+    "utf8"
+  );
+  const pack = workflow.split("\n").find((line) => line.includes("zip -r"));
+  assert.ok(pack, "release workflow packs a zip");
+  for (const name of ["manifest.json", "src", "LICENSE", "NOTICE", "proseguard-ML-LICENSE.txt"]) {
+    assert.ok(pack.includes(name), name + " is in the release zip");
+  }
+});
+
+test("docs tell the truth about short passages and local mode", () => {
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
+  const about = fs.readFileSync(path.join(__dirname, "..", "src", "popup.html"), "utf8");
+  assert.doesNotMatch(readme, /excellent at not flagging/);
+  assert.doesNotMatch(readme, /does not ship a model/);
+  assert.doesNotMatch(readme, /\*\*Automatic\*\*, once a URL is saved/);
+  assert.doesNotMatch(readme, /In \*\*Automatic\*\*, once a URL is saved/);
+  assert.match(readme, /50–70\s+words/);
+  assert.match(readme, /longer passages do\s+much better/);
+  assert.match(readme, /ProseGuard \(local\) needs no URL/);
+  assert.match(about, /50 to 70 words/);
+  assert.match(about, /more prone to false positives/);
 });
 
 test("genre and sensitivity options reach the engine clamped", async () => {
@@ -208,6 +238,61 @@ test("the worker scores proseguard mode from stored presets without network", as
     assert.equal(scored.results[0].ai, 0.25);
     assert.equal(scored.results[0].verdict, "Human");
     assert.deepEqual(seen[0], { genreCode: 2, sensitivityCode: 0 });
+  } finally {
+    globalThis.ProseGuardWasm = previous;
+  }
+});
+
+test("the real embedded WASM scores a passage and never fetches", async () => {
+  const vm = require("node:vm");
+  const source = fs.readFileSync(
+    path.join(__dirname, "..", "src", "proseguard-wasm-loader.js"),
+    "utf8"
+  );
+  let fetchCalls = 0;
+  const sandbox = {
+    atob: globalThis.atob,
+    TextEncoder: globalThis.TextEncoder,
+    TextDecoder: globalThis.TextDecoder,
+    WebAssembly: globalThis.WebAssembly,
+    crypto: globalThis.crypto,
+    performance: globalThis.performance,
+    console: globalThis.console,
+    location: { protocol: "https:" },
+    fetch: async () => {
+      fetchCalls += 1;
+      throw new Error("network must not be used");
+    },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(source, sandbox);
+  const engine = sandbox.ProseGuardWasm;
+  assert.equal(typeof engine.initWasmEngine, "function");
+  assert.equal(typeof engine.analyzeArticle, "function");
+  const previous = globalThis.ProseGuardWasm;
+  globalThis.ProseGuardWasm = engine;
+  try {
+    const metadata = await engine.initWasmEngine();
+    assert.equal(metadata.ready, true);
+    assert.equal(metadata.actualSha256, engine.EXPECTED_WASM_SHA256);
+    assert.equal(metadata.byteLength, engine.EXPECTED_WASM_SIZE);
+    assert.match(metadata.source, /Embedded Verified Wasm Binary/);
+    assert.equal(fetchCalls, 0);
+    const report = engine.analyzeArticle(LONG, { genreCode: 0, sensitivityCode: 1 });
+    assert.equal(typeof report.aiPct, "number");
+    assert.ok(Number.isFinite(report.aiPct));
+    assert.equal(typeof report.confidencePct, "number");
+    assert.equal(typeof report.verdict, "string");
+    const scored = await pg.scoreText(LONG, { genreCode: 0, sensitivityCode: 1 });
+    assert.equal(scored.kind, "score");
+    assert.equal(typeof scored.ai, "number");
+    assert.ok(scored.ai >= 0 && scored.ai <= 1);
+    assert.equal(scored.ai, Math.max(0, Math.min(100, report.aiPct)) / 100);
+    assert.equal(typeof scored.confidence, "number");
+    assert.ok(scored.confidence >= 0 && scored.confidence <= 1);
+    assert.ok(["Human", "Mixed", "AI"].includes(scored.verdict));
+    assert.equal(Object.hasOwn(scored, "reason"), false);
+    assert.equal(fetchCalls, 0);
   } finally {
     globalThis.ProseGuardWasm = previous;
   }

@@ -247,7 +247,7 @@
   const LLM_HELP =
     'A page goes out as one chat prompt. The reply is {"scores":[...]}, one number per passage. Use this with llama.cpp, Ollama, or any OpenAI-compatible chat-completions URL.';
   const PG_HELP =
-    "Scored locally with the bundled ProseGuard-ML WASM engine. No server and no endpoint: passage text never leaves this browser. Pick a genre preset and sensitivity.";
+    "Scored locally with the bundled ProseGuard-ML WASM engine. No server and no endpoint: passage text never leaves this browser. The optional Advanced trace collector receives timing spans only, no passage text. Short passages are more prone to false positives. Pick a genre preset and sensitivity.";
   const SCORER_HELP =
     "A page goes out as one list of passages. The reply is an array, one result per passage, and the passages are scored together.";
   const PASSAGE_LIMIT = (function () {

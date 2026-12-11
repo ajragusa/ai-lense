@@ -2,7 +2,7 @@
 
 **Copyright Andrew Ragusa 2027.**
 
-AI Lens is a Chrome extension that scores the passages on the page you have open. You point it at a model you run. The extension does not ship a model, and it does not call a vendor API on its own.
+AI Lens is a Chrome extension that scores the passages on the page you have open. Your LLM and Custom Scorer point at a model you run. ProseGuard (local) uses the ProseGuard-ML engine shipped in the extension. The extension does not call a vendor API on its own.
 
 A result is `score` with `ai` from 0 through 1, or `unavailable`. A failed call stays `unavailable`. It does not become a human score of 0.
 
@@ -19,17 +19,17 @@ The extension is loaded unpacked. It is not a Chrome Web Store listing.
 5. Choose **Your LLM**, **Custom Scorer**, or **ProseGuard (local)**.
 6. Leave **When to score** on **Manual**, which is the default, and press **Score this page** on an http or https tab. Choose **Automatic** only when a visible page should be scored on its own. **Off** sends nothing.
 
-Permissions in `manifest.json` are `storage`, `activeTab`, and `scripting`, plus host access to `http://*/*` and `https://*/*`. The content script is registered for those pages. **Manual** sends a page only when you press **Score this page**. **Automatic**, once a URL is saved, scores a visible page, including passages that show up later. **Off** clears the marks and sends nothing. The saved URL and token stay. A tab sends at most 48 passages a minute, and the extension sends at most 120 a minute across every tab. Past that, those passages stay unmarked and the popup reads rate limit.
+Permissions in `manifest.json` are `storage`, `activeTab`, and `scripting`, plus host access to `http://*/*` and `https://*/*`. The content script is registered for those pages. **Manual** sends a page only when you press **Score this page**. **Automatic** scores a visible page, including passages that show up later. Your LLM and Custom Scorer do that once a URL is saved. ProseGuard (local) needs no URL. **Off** clears the marks and sends nothing. The saved URL and token stay. A tab sends at most 48 passages a minute, and the extension sends at most 120 a minute across every tab. Past that, those passages stay unmarked and the popup reads rate limit.
 
 ## Privacy
 
-The passage text is sent to the URL you save. The token goes out only as an `Authorization: Bearer` header. The page does not receive the token. The score request is sent by the extension service worker, so it does not appear in the page's network panel. On `chrome://extensions`, open the AI Lens service worker and use that network panel.
+In **Your LLM** and **Custom Scorer**, the passage text is sent to the URL you save. **ProseGuard (local)** keeps passage text in the browser. The token goes out only as an `Authorization: Bearer` header, and only for a mode that uses one. The page does not receive the token. The score request is sent by the extension service worker, so it does not appear in the page's network panel. On `chrome://extensions`, open the AI Lens service worker and use that network panel.
 
-**Trace collector** sits under **Advanced**. Leave it empty and the extension exports nothing. Details are in [SECURITY.md](SECURITY.md).
+**Trace collector** sits under **Advanced**. Leave it empty and the extension exports nothing. When it is set, a scan exports timing spans only, with no passage text. Details are in [SECURITY.md](SECURITY.md).
 
 ## What you see
 
-In **Automatic**, once a URL is saved, a visible page is scanned on its own, including passages that show up later. Message blocks are collected as well as paragraphs, so a chat is scored in pieces instead of one short line. Each scored passage is highlighted and gets a side chip.
+In **Automatic**, a visible page is scanned on its own, including passages that show up later. Your LLM and Custom Scorer start once a URL is saved. ProseGuard (local) needs no URL. Message blocks are collected as well as paragraphs, so a chat is scored in pieces instead of one short line. Each scored passage is highlighted and gets a side chip.
 
 - At 50% and under the chip is green and reads as the human share, so 25% AI is **75% Human**.
 - Above 50% and under 70% it is yellow and reads **AI Assisted**.
@@ -38,7 +38,7 @@ In **Automatic**, once a URL is saved, a visible page is scanned on its own, inc
 
 A passage with no score stays unmarked. Neighboring passages are joined until a block is about 160 words, and a block stops around 280, so a page of short paragraphs is scored in a few blocks instead of being skipped. The corner badge and the toolbar badge use the same words for the length-weighted average of the text that received a score, and only when that is at least half of the collected text. A couple of paragraphs do not set the badge for the rest of the page. When every passage comes back too short to score, the badge stays and reads **not enough to score**. A spinner sits in that corner, and in the popup, until the reply arrives.
 
-**Manual** is the default, so a page is sent only when you press **Score this page**. **Automatic** scores a visible page on its own. A hidden tab waits until you open it. The same passage text is not sent twice. **Off** stops both. **Help** in the popup explains the marks, the three settings, and the two endpoint modes.
+**Manual** is the default, so a page is sent only when you press **Score this page**. **Automatic** scores a visible page on its own. A hidden tab waits until you open it. The same passage text is not sent twice. **Off** stops both. **Help** in the popup explains the marks, the three settings, and the three modes.
 
 An article yields `p`, `blockquote`, `li`, and `div` text of at least 40 characters, and skips nav, code, tables, and reference lists. A page with `data-testid="tweetText"` yields those tweets only. Marks are drawn in a node outside the article.
 
@@ -97,12 +97,13 @@ marketing/SEO/social) and sensitivity trades false alarms against recall
 stay unmarked rather than guessed, and a failed engine reads `unavailable`,
 never a human score of 0.
 
-Limits, honestly: ProseGuard-ML is a sub-megabyte statistical engine. On
-held-out samples we ran it was excellent at not flagging human text but missed
-some AI-written passages that larger detectors catch (vendor OOD-2026:
-ROC-AUC 0.864, TPR@1%FPR 39.3%). Treat the local mode as a fast, private first
-pass — the server modes remain the stronger detectors. Engine by Ryan Kung /
-RIST; see [NOTICE](NOTICE).
+Limits, honestly: ProseGuard-ML is a sub-megabyte statistical engine. It is
+not reliable at sparing every human passage. Short human passages (about 50–70
+words) can still be flagged as AI at high confidence, while longer passages do
+much better. It also missed some AI-written passages that larger detectors
+catch (vendor OOD-2026: ROC-AUC 0.864, TPR@1%FPR 39.3%). Treat the local mode
+as a fast, private first pass — the server modes remain the stronger detectors.
+Engine by Ryan Kung / RIST; see [NOTICE](NOTICE).
 
 ## Develop
 
@@ -118,7 +119,7 @@ python -m unittest discover -s scorer/tests
 
 `npm test` runs `node --test`. The suite covers the score record, passage extraction, the popup request, the page marks, and the trace export. Python in `scorer/` is formatted with Black. [AGENTS.md](AGENTS.md) has the commands.
 
-GitHub Actions on [ajragusa/ai-lense](https://github.com/ajragusa/ai-lense) runs the Node tests, `black --check`, and the Python tests on every pull request and every push to `main`. Pushing a `v*` tag publishes a zip of `manifest.json` and `src/` on that GitHub release. The workflow does not deploy the scorer and does not submit the extension to the Chrome Web Store.
+GitHub Actions on [ajragusa/ai-lense](https://github.com/ajragusa/ai-lense) runs the Node tests, `black --check`, and the Python tests on every pull request and every push to `main`. Pushing a `v*` tag publishes a zip of `manifest.json`, `src/`, `LICENSE`, `NOTICE`, and `proseguard-ML-LICENSE.txt` on that GitHub release. The workflow does not deploy the scorer and does not submit the extension to the Chrome Web Store.
 
 `node src/score.js` prints the fixture interpretations. `node src/extract.js fixtures/pages/article.html` prints the passage count and the first passage.
 

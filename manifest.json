@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "AI Lens",
   "version": "0.1.0",
-  "description": "Score the page you have open with your own model endpoint.",
+  "description": "Score the page you have open with your own model endpoint, or locally with ProseGuard.",
   "permissions": ["storage", "activeTab", "scripting"],
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
